@@ -1,83 +1,15 @@
-import React, { useEffect, useRef } from 'react';
-import L from 'leaflet';
+import React, { useEffect, useState, useRef, useCallback } from 'react';
+import {
+  APIProvider,
+  Map,
+  AdvancedMarker,
+  Pin,
+  useMap,
+  useMapsLibrary,
+  MapMouseEvent,
+} from '@vis.gl/react-google-maps';
 import { calculateDistanceKm, estimateDurationMinutes } from '../../lib/distance';
-import { Navigation, MapPin } from 'lucide-react';
-
-// Custom clean SVG markers to prevent leaflet missing asset icon bugs
-const createCustomIcon = (color: string, label?: string) => {
-  return L.divIcon({
-    className: 'custom-map-pin',
-    html: `
-      <div style="display: flex; flex-direction: column; align-items: center;">
-        <div style="
-          background-color: ${color};
-          width: 32px;
-          height: 32px;
-          border-radius: 50% 50% 50% 0;
-          transform: rotate(-45deg);
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          box-shadow: 0 4px 6px -1px rgba(0,0,0,0.3);
-          border: 2px solid #FFFFFF;
-        ">
-          <div style="
-            width: 10px;
-            height: 10px;
-            background-color: #FFFFFF;
-            border-radius: 50%;
-            transform: rotate(45deg);
-          "></div>
-        </div>
-        ${
-          label
-            ? `<span style="
-                background-color: #0F172A;
-                color: #FFFFFF;
-                font-size: 11px;
-                font-weight: 600;
-                padding: 2px 6px;
-                border-radius: 4px;
-                margin-top: 4px;
-                white-space: nowrap;
-                box-shadow: 0 2px 4px rgba(0,0,0,0.2);
-              ">${label}</span>`
-            : ''
-        }
-      </div>
-    `,
-    iconSize: [32, 48],
-    iconAnchor: [16, 32],
-  });
-};
-
-const createDriverIcon = () => {
-  return L.divIcon({
-    className: 'driver-marker',
-    html: `
-      <div style="
-        background-color: #2563EB;
-        width: 36px;
-        height: 36px;
-        border-radius: 50%;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        border: 3px solid #FFFFFF;
-        box-shadow: 0 4px 10px rgba(37,99,235,0.4);
-      ">
-        <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="18.5" cy="17.5" r="3.5"/>
-          <circle cx="5.5" cy="17.5" r="3.5"/>
-          <circle cx="15" cy="5" r="1"/>
-          <path d="M12 17.5V14l-3-3 4-3 2 3h2"/>
-        </svg>
-      </div>
-    `,
-    iconSize: [36, 36],
-    iconAnchor: [18, 18],
-  });
-};
+import { Navigation, MapPin, Key, ExternalLink, RefreshCw, Bike } from 'lucide-react';
 
 export interface MapPoint {
   lat: number;
@@ -97,6 +29,150 @@ interface MapViewProps {
   height?: string;
 }
 
+/**
+ * RouteRenderer computes and draws a route polyline between pickup and destination
+ * using the modern promise-based google.maps.routes.Route API.
+ */
+interface RouteRendererProps {
+  pickup?: MapPoint | null;
+  destination?: MapPoint | null;
+  onRouteCalculated?: (distanceKm: number, durationMin: number) => void;
+}
+
+const RouteRenderer: React.FC<RouteRendererProps> = ({
+  pickup,
+  destination,
+  onRouteCalculated,
+}) => {
+  const map = useMap();
+  const routesLib = useMapsLibrary('routes');
+  const geometryLib = useMapsLibrary('geometry');
+  const polylineRef = useRef<google.maps.Polyline | null>(null);
+
+  useEffect(() => {
+    if (!map || !routesLib) return;
+
+    // Clean up previous polyline
+    if (polylineRef.current) {
+      polylineRef.current.setMap(null);
+      polylineRef.current = null;
+    }
+
+    if (!pickup?.lat || !pickup?.lng || !destination?.lat || !destination?.lng) {
+      return;
+    }
+
+    const origin: google.maps.LatLngLiteral = { lat: pickup.lat, lng: pickup.lng };
+    const dest: google.maps.LatLngLiteral = { lat: destination.lat, lng: destination.lng };
+
+    // Use modern Route API
+    try {
+      const travelMode = routesLib.TravelMode.TWO_WHEELER || routesLib.TravelMode.DRIVING;
+      const request: google.maps.routes.ComputeRoutesRequest = {
+        origin,
+        destination: dest,
+        travelMode,
+        fields: ['durationMillis', 'distanceMeters', 'path', 'viewport'],
+      };
+
+      routesLib.Route
+        .computeRoutes(request)
+        .then((response) => {
+          if (response.routes && response.routes.length > 0) {
+            const route = response.routes[0];
+            const routePath = route.path || [origin, dest];
+
+            const newPolyline = new google.maps.Polyline({
+              path: routePath,
+              geodesic: true,
+              strokeColor: '#2563EB',
+              strokeOpacity: 0.9,
+              strokeWeight: 5,
+              map,
+            });
+            polylineRef.current = newPolyline;
+
+            if (route.viewport) {
+              map.fitBounds(route.viewport, 40);
+            }
+
+            if (route.distanceMeters && onRouteCalculated) {
+              const distKm = Math.round((route.distanceMeters / 1000) * 10) / 10;
+              const durMin = Math.round((route.durationMillis || 0) / 60000) || estimateDurationMinutes(distKm);
+              onRouteCalculated(distKm, durMin);
+            }
+          }
+        })
+        .catch(() => {
+          // Fallback to straight line if route calculation fails
+          const fallbackLine = new google.maps.Polyline({
+            path: [origin, dest],
+            geodesic: true,
+            strokeColor: '#0F172A',
+            strokeOpacity: 0.7,
+            strokeWeight: 4,
+            map,
+          });
+          polylineRef.current = fallbackLine;
+
+          const bounds = new google.maps.LatLngBounds();
+          bounds.extend(origin);
+          bounds.extend(dest);
+          map.fitBounds(bounds, 40);
+        });
+    } catch {
+      // Fallback in case of route service error
+      const fallbackLine = new google.maps.Polyline({
+        path: [origin, dest],
+        geodesic: true,
+        strokeColor: '#0F172A',
+        strokeOpacity: 0.7,
+        strokeWeight: 4,
+        map,
+      });
+      polylineRef.current = fallbackLine;
+    }
+
+    return () => {
+      if (polylineRef.current) {
+        polylineRef.current.setMap(null);
+        polylineRef.current = null;
+      }
+    };
+  }, [map, routesLib, geometryLib, pickup?.lat, pickup?.lng, destination?.lat, destination?.lng]);
+
+  return null;
+};
+
+/**
+ * Controller to adjust bounds when points change
+ */
+const MapBoundsController: React.FC<{
+  pickup?: MapPoint | null;
+  destination?: MapPoint | null;
+  driver?: MapPoint | null;
+}> = ({ pickup, destination, driver }) => {
+  const map = useMap();
+
+  useEffect(() => {
+    if (!map) return;
+    const points: google.maps.LatLngLiteral[] = [];
+    if (pickup?.lat && pickup?.lng) points.push({ lat: pickup.lat, lng: pickup.lng });
+    if (destination?.lat && destination?.lng) points.push({ lat: destination.lat, lng: destination.lng });
+    if (driver?.lat && driver?.lng) points.push({ lat: driver.lat, lng: driver.lng });
+
+    if (points.length === 1) {
+      map.setCenter(points[0]);
+    } else if (points.length > 1) {
+      const bounds = new google.maps.LatLngBounds();
+      points.forEach((p) => bounds.extend(p));
+      map.fitBounds(bounds, 50);
+    }
+  }, [map, pickup?.lat, pickup?.lng, destination?.lat, destination?.lng, driver?.lat, driver?.lng]);
+
+  return null;
+};
+
 export const MapView: React.FC<MapViewProps> = ({
   center = [6.3703, 2.3912], // Default Cotonou
   zoom = 13,
@@ -108,114 +184,18 @@ export const MapView: React.FC<MapViewProps> = ({
   className = '',
   height = '350px',
 }) => {
-  const mapContainerRef = useRef<HTMLDivElement>(null);
-  const mapInstanceRef = useRef<L.Map | null>(null);
-  const markersLayerRef = useRef<L.LayerGroup | null>(null);
-  const routeLineRef = useRef<L.Polyline | null>(null);
+  // Retrieve API Key from env or user manual session storage
+  const envKey = (import.meta as any).env?.VITE_GOOGLE_MAPS_API_KEY || '';
+  const [localKey, setLocalKey] = useState<string>(() => {
+    return localStorage.getItem('LIVO_GOOGLE_MAPS_KEY') || '';
+  });
+  const [inputKey, setInputKey] = useState<string>('');
+  const [showKeyModal, setShowKeyModal] = useState<boolean>(false);
 
-  // Initialize map
-  useEffect(() => {
-    if (!mapContainerRef.current || mapInstanceRef.current) return;
+  const activeApiKey = envKey || localKey;
 
-    const map = L.map(mapContainerRef.current, {
-      zoomControl: true,
-      attributionControl: false,
-    }).setView(center as [number, number], zoom);
-
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 19,
-    }).addTo(map);
-
-    markersLayerRef.current = L.layerGroup().addTo(map);
-    mapInstanceRef.current = map;
-
-    // Handle clicks for selecting points
-    map.on('click', (e: L.LeafletMouseEvent) => {
-      if (selectable && onLocationSelect) {
-        onLocationSelect({ lat: e.latlng.lat, lng: e.latlng.lng });
-      }
-    });
-
-    return () => {
-      map.remove();
-      mapInstanceRef.current = null;
-    };
-  }, []);
-
-  // Update center & zoom if changed
-  useEffect(() => {
-    if (mapInstanceRef.current && center) {
-      mapInstanceRef.current.setView(center, zoom);
-    }
-  }, [center[0], center[1], zoom]);
-
-  // Update markers & route polyline
-  useEffect(() => {
-    const map = mapInstanceRef.current;
-    const layer = markersLayerRef.current;
-    if (!map || !layer) return;
-
-    layer.clearLayers();
-
-    if (routeLineRef.current) {
-      routeLineRef.current.remove();
-      routeLineRef.current = null;
-    }
-
-    const boundsPoints: L.LatLngExpression[] = [];
-
-    // Pickup Marker
-    if (pickup?.lat && pickup?.lng) {
-      const pickupLatLng: [number, number] = [pickup.lat, pickup.lng];
-      const marker = L.marker(pickupLatLng, {
-        icon: createCustomIcon('#059669', pickup.label || 'Point de départ'),
-      });
-      layer.addLayer(marker);
-      boundsPoints.push(pickupLatLng);
-    }
-
-    // Destination Marker
-    if (destination?.lat && destination?.lng) {
-      const destLatLng: [number, number] = [destination.lat, destination.lng];
-      const marker = L.marker(destLatLng, {
-        icon: createCustomIcon('#E11D48', destination.label || 'Destination'),
-      });
-      layer.addLayer(marker);
-      boundsPoints.push(destLatLng);
-    }
-
-    // Driver Marker
-    if (driver?.lat && driver?.lng) {
-      const driverLatLng: [number, number] = [driver.lat, driver.lng];
-      const marker = L.marker(driverLatLng, {
-        icon: createDriverIcon(),
-      });
-      layer.addLayer(marker);
-      boundsPoints.push(driverLatLng);
-    }
-
-    // Polyline Route if both pickup & destination exist
-    if (pickup?.lat && pickup?.lng && destination?.lat && destination?.lng) {
-      const linePoints: [number, number][] = [
-        [pickup.lat, pickup.lng],
-        [destination.lat, destination.lng],
-      ];
-      routeLineRef.current = L.polyline(linePoints, {
-        color: '#0F172A',
-        weight: 4,
-        opacity: 0.8,
-        dashArray: '8, 8',
-      }).addTo(map);
-    }
-
-    // Fit bounds smoothly if 2 or more points exist
-    if (boundsPoints.length > 1) {
-      map.fitBounds(L.latLngBounds(boundsPoints), { padding: [40, 40] });
-    }
-  }, [pickup, destination, driver]);
-
-  // Calculate distance & estimated time for badge display
-  const distanceKm =
+  // Fallback distance calculation
+  const fallbackDistanceKm =
     pickup?.lat && pickup?.lng && destination?.lat && destination?.lng
       ? calculateDistanceKm(
           { lat: pickup.lat, lng: pickup.lng },
@@ -223,39 +203,199 @@ export const MapView: React.FC<MapViewProps> = ({
         )
       : null;
 
-  const durationMin = distanceKm ? estimateDurationMinutes(distanceKm) : null;
+  const [routeMetrics, setRouteMetrics] = useState<{
+    distanceKm: number;
+    durationMin: number;
+  } | null>(null);
+
+  const distanceDisplay = routeMetrics?.distanceKm ?? fallbackDistanceKm;
+  const durationDisplay =
+    routeMetrics?.durationMin ??
+    (distanceDisplay ? estimateDurationMinutes(distanceDisplay) : null);
+
+  const handleMapClick = useCallback(
+    (e: MapMouseEvent) => {
+      if (selectable && onLocationSelect && e.detail.latLng) {
+        onLocationSelect({
+          lat: e.detail.latLng.lat,
+          lng: e.detail.latLng.lng,
+        });
+      }
+    },
+    [selectable, onLocationSelect]
+  );
+
+  const handleSaveKey = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (inputKey.trim()) {
+      localStorage.setItem('LIVO_GOOGLE_MAPS_KEY', inputKey.trim());
+      setLocalKey(inputKey.trim());
+      setShowKeyModal(false);
+    }
+  };
+
+  // If no Google Maps API key is configured yet, provide a dedicated setup guide
+  if (!activeApiKey) {
+    return (
+      <div
+        style={{ height }}
+        className={`relative rounded-xl overflow-hidden border border-slate-200 bg-slate-900 text-white p-6 flex flex-col items-center justify-center text-center ${className}`}
+      >
+        <div className="w-12 h-12 rounded-xl bg-blue-500/20 text-blue-400 flex items-center justify-center mb-3">
+          <Key className="w-6 h-6" />
+        </div>
+        <h3 className="text-base font-semibold text-white mb-1">
+          Configuration de Google Maps Platform
+        </h3>
+        <p className="text-xs text-slate-400 max-w-md mb-4 leading-relaxed">
+          Pour activer la carte Google Maps interactive, les marqueurs et les itinéraires,
+          ajoutez votre clé d'API ou utilisez une <strong>Maps Demo Key</strong> gratuite sans carte bancaire.
+        </p>
+
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <a
+            href="https://mapsplatform.google.com/maps-demo-key?utm_campaign=gmp_mcp_codeassist_v1_aistudio"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-medium transition-colors shadow-sm"
+          >
+            <span>Obtenir une Maps Demo Key</span>
+            <ExternalLink className="w-3.5 h-3.5" />
+          </a>
+          <button
+            type="button"
+            onClick={() => setShowKeyModal(true)}
+            className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-medium transition-colors border border-slate-700"
+          >
+            Saisir une clé API
+          </button>
+        </div>
+
+        {showKeyModal && (
+          <form
+            onSubmit={handleSaveKey}
+            className="mt-4 w-full max-w-sm p-3 bg-slate-800/90 rounded-lg border border-slate-700 flex gap-2"
+          >
+            <input
+              type="text"
+              placeholder="Collez votre clé Google Maps (AIza...)"
+              value={inputKey}
+              onChange={(e) => setInputKey(e.target.value)}
+              className="flex-1 bg-slate-900 text-white text-xs px-3 py-1.5 rounded border border-slate-600 focus:outline-none focus:border-blue-500"
+            />
+            <button
+              type="submit"
+              className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium rounded transition-colors"
+            >
+              Appliquer
+            </button>
+          </form>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className={`relative rounded-xl overflow-hidden border border-slate-200 bg-slate-100 ${className}`}>
-      <div
-        ref={mapContainerRef}
-        style={{ height, width: '100%' }}
-        className="z-0"
-      />
+      <APIProvider apiKey={activeApiKey} libraries={['marker', 'routes', 'places', 'geometry']}>
+        <div style={{ height, width: '100%' }}>
+          <Map
+            mapId="DEMO_MAP_ID"
+            defaultCenter={{ lat: center[0], lng: center[1] }}
+            defaultZoom={zoom}
+            gestureHandling="greedy"
+            disableDefaultUI={false}
+            zoomControl={true}
+            mapTypeControl={false}
+            streetViewControl={false}
+            fullscreenControl={false}
+            internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
+            onClick={handleMapClick}
+            style={{ width: '100%', height: '100%' }}
+          >
+            {/* Pickup Marker */}
+            {pickup?.lat && pickup?.lng && (
+              <AdvancedMarker
+                position={{ lat: pickup.lat, lng: pickup.lng }}
+                title={pickup.label || 'Point de ramassage'}
+              >
+                <Pin
+                  background="#10B981"
+                  borderColor="#064E3B"
+                  glyphColor="#FFFFFF"
+                  scale={1.1}
+                />
+              </AdvancedMarker>
+            )}
+
+            {/* Destination Marker */}
+            {destination?.lat && destination?.lng && (
+              <AdvancedMarker
+                position={{ lat: destination.lat, lng: destination.lng }}
+                title={destination.label || 'Point de livraison'}
+              >
+                <Pin
+                  background="#E11D48"
+                  borderColor="#881337"
+                  glyphColor="#FFFFFF"
+                  scale={1.1}
+                />
+              </AdvancedMarker>
+            )}
+
+            {/* Driver Marker */}
+            {driver?.lat && driver?.lng && (
+              <AdvancedMarker
+                position={{ lat: driver.lat, lng: driver.lng }}
+                title={driver.label || 'Livreur en cours'}
+              >
+                <div className="w-9 h-9 rounded-full bg-blue-600 text-white flex items-center justify-center border-2 border-white shadow-lg ring-4 ring-blue-500/30 animate-pulse">
+                  <Bike className="w-4 h-4" />
+                </div>
+              </AdvancedMarker>
+            )}
+
+            {/* Modern Routes API polyline rendering */}
+            <RouteRenderer
+              pickup={pickup}
+              destination={destination}
+              onRouteCalculated={(distKm, durMin) => {
+                setRouteMetrics({ distanceKm: distKm, durationMin: durMin });
+              }}
+            />
+
+            {/* Auto fit bounds when points are present */}
+            <MapBoundsController pickup={pickup} destination={destination} driver={driver} />
+          </Map>
+        </div>
+      </APIProvider>
 
       {/* Floating Info Overlay */}
-      {distanceKm !== null && (
-        <div className="absolute top-3 left-3 z-[1000] bg-slate-900/90 text-white backdrop-blur-md px-3.5 py-2 rounded-lg shadow-lg flex items-center gap-3 text-xs border border-slate-700">
+      {distanceDisplay !== null && (
+        <div className="absolute top-3 left-3 z-[10] bg-slate-900/90 text-white backdrop-blur-md px-3.5 py-2 rounded-lg shadow-lg flex items-center gap-3 text-xs border border-slate-700">
           <div className="flex items-center gap-1.5 font-medium">
             <Navigation className="w-3.5 h-3.5 text-emerald-400" />
-            <span>{distanceKm} km</span>
+            <span>{distanceDisplay} km</span>
           </div>
           <div className="h-3 w-px bg-slate-700" />
           <div className="text-slate-300">
-            ETA: <strong className="text-white">~{durationMin} min</strong>
+            ETA: <strong className="text-white">~{durationDisplay} min</strong>
           </div>
         </div>
       )}
 
       {selectable && (
-        <div className="absolute bottom-3 left-3 right-3 z-[1000] bg-white/95 backdrop-blur-md px-3 py-2 rounded-lg shadow-md border border-slate-200 text-xs text-slate-600 flex items-center justify-between pointer-events-none">
+        <div className="absolute bottom-3 left-3 right-3 z-[10] bg-white/95 backdrop-blur-md px-3 py-2 rounded-lg shadow-md border border-slate-200 text-xs text-slate-600 flex items-center justify-between pointer-events-none">
           <div className="flex items-center gap-1.5">
-            <MapPin className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-            <span>Cliquez sur la carte pour définir l'emplacement</span>
+            <MapPin className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+            <span>Cliquez sur Google Maps pour définir l'emplacement</span>
           </div>
-          <span className="text-[10px] bg-slate-100 text-slate-700 px-2 py-0.5 rounded border">Interactif</span>
+          <span className="text-[10px] bg-blue-50 text-blue-700 px-2 py-0.5 rounded border border-blue-200 font-medium">
+            Interactif
+          </span>
         </div>
       )}
     </div>
   );
 };
+
