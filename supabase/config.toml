@@ -1,0 +1,28 @@
+project_id = "livo-benin"
+
+[api]
+port = 54321
+schemas = ["public", "storage", "graphql_public"]
+
+[db]
+port = 54322
+
+[studio]
+port = 54323
+
+[inbucket]
+port = 54324
+
+[storage]
+enabled = true
+file_size_limit = "10MiB"
+
+[auth]
+enabled = true
+site_url = "http://localhost:3000"
+additional_redirect_urls = ["https://*"]
+jwt_expiry = 3600
+enable_signup = true
+
+[realtime]
+enabled = true

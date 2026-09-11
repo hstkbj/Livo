@@ -1,0 +1,6 @@
+{
+  "name": "Livo - Livraison Locale & Marketplace",
+  "description": "Plateforme de livraison locale directe de colis (A vers B par code) et marketplace pour commerces de proximité au Bénin.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
