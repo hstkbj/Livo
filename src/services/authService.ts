@@ -2,6 +2,27 @@ import { supabase, isSupabaseConfigured } from './supabaseClient';
 import { localDb } from './localDb';
 import { Profile, UserRole } from '../types/database.types';
 
+// Rôles qu'un utilisateur peut choisir lui-même. Les rôles admin sont attribués
+// uniquement par l'administration (ou en SQL pour le tout premier compte).
+export const SELF_SERVICE_ROLES: UserRole[] = ['customer', 'seller', 'driver'];
+
+export type VehicleType = 'motorcycle' | 'bicycle' | 'car';
+
+export const VEHICLE_LABEL: Record<string, string> = {
+  motorcycle: 'Moto',
+  bicycle: 'Vélo',
+  car: 'Voiture ou utilitaire',
+};
+
+export interface SignUpParams {
+  email: string;
+  password: string;
+  fullName: string;
+  phone?: string;
+  role?: UserRole;
+  vehicleType?: VehicleType;
+}
+
 export const authService = {
   async getCurrentUser(): Promise<Profile | null> {
     if (isSupabaseConfigured()) {
@@ -20,7 +41,12 @@ export const authService = {
     return localDb.getCurrentUser();
   },
 
-  async signUp(email: string, password: string, fullName: string, role: UserRole = 'customer'): Promise<Profile> {
+  async signUp(params: SignUpParams): Promise<Profile> {
+    const { email, password, fullName } = params;
+    const role: UserRole = params.role && SELF_SERVICE_ROLES.includes(params.role) ? params.role : 'customer';
+    const phone = params.phone?.trim() || null;
+    const vehicleType: VehicleType = role === 'driver' && params.vehicleType ? params.vehicleType : 'motorcycle';
+
     if (isSupabaseConfigured()) {
       const { data, error } = await supabase.auth.signUp({
         email,
@@ -29,6 +55,8 @@ export const authService = {
           data: {
             full_name: fullName,
             role,
+            phone,
+            vehicle_type: vehicleType,
           },
         },
       });
@@ -44,22 +72,9 @@ export const authService = {
         .single();
 
       if (pError || !profile) {
-        // Fallback manual profile insertion if trigger is delayed
-        const newProfile: Profile = {
-          id: data.user.id,
-          email,
-          full_name: fullName,
-          phone: null,
-          avatar_url: null,
-          role,
-          is_driver_approved: role === 'driver' ? false : true,
-          driver_status: 'offline',
-          vehicle_type: 'motorcycle',
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        };
-        await supabase.from('profiles').insert(newProfile);
-        return newProfile;
+        // Confirmation d'email activée : le profil existe (créé par le trigger) mais
+        // la session n'est pas encore ouverte.
+        throw new Error("Compte créé. Vérifiez votre boîte mail pour confirmer votre adresse, puis connectez-vous.");
       }
 
       return profile;
@@ -71,16 +86,19 @@ export const authService = {
       throw new Error("Un compte avec cet email existe déjà.");
     }
 
+    // Mode démo : le premier compte créé devient administrateur pour pouvoir tout tester.
+    const isFirstAccount = localDb.getProfiles().length === 0;
+
     const newProfile: Profile = {
       id: `usr_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
       email,
       full_name: fullName,
-      phone: null,
+      phone,
       avatar_url: null,
-      role,
-      is_driver_approved: role === 'driver' ? false : true,
+      role: isFirstAccount ? 'superadmin' : role,
+      is_driver_approved: false,
       driver_status: 'offline',
-      vehicle_type: 'motorcycle',
+      vehicle_type: vehicleType,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     };
@@ -139,7 +157,25 @@ export const authService = {
 
     const current = localDb.getProfiles().find((p) => p.id === id);
     if (!current) throw new Error("Profil introuvable.");
-    const updated = { ...current, ...updates, updated_at: new Date().toISOString() };
+
+    // Mêmes garde-fous que le trigger SQL protect_profile_columns
+    const safe: Partial<Profile> = { ...updates };
+    delete safe.id;
+    delete safe.email;
+    delete safe.is_driver_approved;
+    if (safe.role && safe.role !== current.role) {
+      if (!SELF_SERVICE_ROLES.includes(current.role) || !SELF_SERVICE_ROLES.includes(safe.role)) {
+        throw new Error("Changement de rôle non autorisé");
+      }
+      if (safe.role === 'driver') {
+        safe.is_driver_approved = false;
+        safe.driver_status = 'offline';
+      }
+    }
+    if (safe.driver_status && safe.driver_status !== 'offline' && !(current.role === 'driver' && current.is_driver_approved)) {
+      throw new Error("Votre compte livreur doit d'abord être validé");
+    }
+    const updated = { ...current, ...safe, updated_at: new Date().toISOString() };
     localDb.saveProfile(updated);
     if (localDb.getCurrentUser()?.id === id) {
       localDb.setCurrentUser(updated);

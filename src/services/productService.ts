@@ -92,7 +92,7 @@ export const productService = {
 
   // Alias
   async getProductsByStore(storeId: string): Promise<Product[]> {
-    return this.getStoreProducts(storeId);
+    return productService.getStoreProducts(storeId);
   },
 
   async getProductBySlug(slug: string): Promise<Product | null> {

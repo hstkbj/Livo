@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useState } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider } from './contexts/AuthContext';
 import { CartProvider } from './contexts/CartContext';
@@ -6,6 +6,8 @@ import { Navbar } from './components/layout/Navbar';
 import { MobileNav } from './components/layout/MobileNav';
 import { Footer } from './components/layout/Footer';
 import { CartDrawer } from './components/layout/CartDrawer';
+import { RequireRole } from './components/auth/RequireRole';
+import { DemoBanner } from './components/layout/DemoBanner';
 
 // Public Pages
 import { HomePage } from './pages/public/HomePage';
@@ -26,19 +28,19 @@ import { MyOrdersPage } from './pages/customer/MyOrdersPage';
 import { MyDeliveriesPage } from './pages/customer/MyDeliveriesPage';
 
 // Seller Pages
-import { SellerDashboardPage } from './pages/seller/SellerDashboardPage';
-import { SellerProductsPage } from './pages/seller/SellerProductsPage';
-import { SellerOrdersPage } from './pages/seller/SellerOrdersPage';
-import { SellerStoreSettingsPage } from './pages/seller/SellerStoreSettingsPage';
+const SellerDashboardPage = lazy(() => import('./pages/seller/SellerDashboardPage').then((m) => ({ default: m.SellerDashboardPage })));
+const SellerProductsPage = lazy(() => import('./pages/seller/SellerProductsPage').then((m) => ({ default: m.SellerProductsPage })));
+const SellerOrdersPage = lazy(() => import('./pages/seller/SellerOrdersPage').then((m) => ({ default: m.SellerOrdersPage })));
+const SellerStoreSettingsPage = lazy(() => import('./pages/seller/SellerStoreSettingsPage').then((m) => ({ default: m.SellerStoreSettingsPage })));
 
 // Driver Pages
-import { DriverDashboardPage } from './pages/driver/DriverDashboardPage';
-import { DriverDeliveriesPage } from './pages/driver/DriverDeliveriesPage';
-import { DriverMapPage } from './pages/driver/DriverMapPage';
-import { DriverEarningsPage } from './pages/driver/DriverEarningsPage';
+const DriverDashboardPage = lazy(() => import('./pages/driver/DriverDashboardPage').then((m) => ({ default: m.DriverDashboardPage })));
+const DriverDeliveriesPage = lazy(() => import('./pages/driver/DriverDeliveriesPage').then((m) => ({ default: m.DriverDeliveriesPage })));
+const DriverMapPage = lazy(() => import('./pages/driver/DriverMapPage').then((m) => ({ default: m.DriverMapPage })));
+const DriverEarningsPage = lazy(() => import('./pages/driver/DriverEarningsPage').then((m) => ({ default: m.DriverEarningsPage })));
 
 // Admin Page
-import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
+const AdminDashboardPage = lazy(() => import('./pages/admin/AdminDashboardPage').then((m) => ({ default: m.AdminDashboardPage })));
 
 export default function App() {
   const [isCartOpen, setIsCartOpen] = useState(false);
@@ -47,12 +49,14 @@ export default function App() {
     <BrowserRouter>
       <AuthProvider>
         <CartProvider>
-          <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 font-sans antialiased selection:bg-emerald-500 selection:text-white">
+          <div className="min-h-screen flex flex-col bg-paper text-ink font-sans antialiased">
+            <DemoBanner />
             {/* Top Navigation */}
             <Navbar onOpenCart={() => setIsCartOpen(true)} />
 
             {/* Main Content Area */}
-            <main className="flex-1 w-full">
+            <main className="flex-1 w-full pb-16 md:pb-0">
+              <Suspense fallback={<div className="min-h-[50vh]" role="status" aria-label="Chargement" />}>
               <Routes>
                 {/* Public & Customer Routes */}
                 <Route path="/" element={<HomePage />} />
@@ -67,30 +71,31 @@ export default function App() {
                 {/* Authentication & Profile */}
                 <Route path="/login" element={<LoginPage />} />
                 <Route path="/register" element={<RegisterPage />} />
-                <Route path="/profile" element={<ProfilePage />} />
+                <Route path="/profile" element={<RequireRole><ProfilePage /></RequireRole>} />
 
-                {/* Customer Account */}
-                <Route path="/my-orders" element={<MyOrdersPage />} />
-                <Route path="/my-deliveries" element={<MyDeliveriesPage />} />
+                {/* Compte client (connexion requise) */}
+                <Route path="/my-orders" element={<RequireRole><MyOrdersPage /></RequireRole>} />
+                <Route path="/my-deliveries" element={<RequireRole><MyDeliveriesPage /></RequireRole>} />
 
-                {/* Seller Portal */}
-                <Route path="/seller/dashboard" element={<SellerDashboardPage />} />
-                <Route path="/seller/products" element={<SellerProductsPage />} />
-                <Route path="/seller/orders" element={<SellerOrdersPage />} />
-                <Route path="/seller/store" element={<SellerStoreSettingsPage />} />
+                {/* Espace vendeur */}
+                <Route path="/seller/dashboard" element={<RequireRole roles={['seller']} allowAdmin><SellerDashboardPage /></RequireRole>} />
+                <Route path="/seller/products" element={<RequireRole roles={['seller']} allowAdmin><SellerProductsPage /></RequireRole>} />
+                <Route path="/seller/orders" element={<RequireRole roles={['seller']} allowAdmin><SellerOrdersPage /></RequireRole>} />
+                <Route path="/seller/store" element={<RequireRole roles={['seller']} allowAdmin><SellerStoreSettingsPage /></RequireRole>} />
 
-                {/* Driver Portal */}
-                <Route path="/driver/dashboard" element={<DriverDashboardPage />} />
-                <Route path="/driver/deliveries" element={<DriverDeliveriesPage />} />
-                <Route path="/driver/map" element={<DriverMapPage />} />
-                <Route path="/driver/earnings" element={<DriverEarningsPage />} />
+                {/* Espace livreur */}
+                <Route path="/driver/dashboard" element={<RequireRole roles={['driver']} allowAdmin><DriverDashboardPage /></RequireRole>} />
+                <Route path="/driver/deliveries" element={<RequireRole roles={['driver']} allowAdmin><DriverDeliveriesPage /></RequireRole>} />
+                <Route path="/driver/map" element={<RequireRole roles={['driver']} allowAdmin><DriverMapPage /></RequireRole>} />
+                <Route path="/driver/earnings" element={<RequireRole roles={['driver']} allowAdmin><DriverEarningsPage /></RequireRole>} />
 
-                {/* SuperAdmin Console */}
-                <Route path="/admin" element={<AdminDashboardPage />} />
+                {/* Administration */}
+                <Route path="/admin" element={<RequireRole roles={['admin', 'superadmin']}><AdminDashboardPage /></RequireRole>} />
 
                 {/* Catch-all Fallback */}
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>
+              </Suspense>
             </main>
 
             {/* Shopping Cart Drawer */}

@@ -1,312 +1,222 @@
-import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
 import { useCart } from '../../contexts/CartContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { orderService } from '../../services/orderService';
+import { paymentService } from '../../services/paymentService';
+import { deliveryService } from '../../services/deliveryService';
+import { storeService } from '../../services/storeService';
 import { formatCurrency } from '../../lib/utils';
-import { X, Trash2, Plus, Minus, ArrowRight, ShoppingBag, MapPin, CheckCircle2 } from 'lucide-react';
+import { X, Trash2, Plus, Minus, ShoppingBag, LocateFixed, CheckCircle2 } from 'lucide-react';
 import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
+import type { PaymentMethod } from '../../types/database.types';
 
 interface CartDrawerProps {
   isOpen: boolean;
   onClose: () => void;
 }
 
+type Step = 'cart' | 'checkout' | 'success';
+
 export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose }) => {
   const { items, removeItem, updateQuantity, clearCart, subtotal, itemCount, currentStoreId } = useCart();
   const { user } = useAuth();
   const navigate = useNavigate();
 
-  const [step, setStep] = useState<'cart' | 'checkout' | 'success'>('cart');
-  const [shippingName, setShippingName] = useState(user?.full_name || '');
-  const [shippingPhone, setShippingPhone] = useState(user?.phone || '');
-  const [shippingAddress, setShippingAddress] = useState('Cotonou (Haie Vive)');
+  const [step, setStep] = useState<Step>('cart');
+  const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [address, setAddress] = useState('');
+  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [notes, setNotes] = useState('');
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [createdOrder, setCreatedOrder] = useState<any>(null);
+  const [method, setMethod] = useState<PaymentMethod>('cash');
+  const [busy, setBusy] = useState(false);
+  const [locating, setLocating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<{ code?: string; message?: string } | null>(null);
+
+  useEffect(() => {
+    if (user) {
+      setName((n) => n || user.full_name || '');
+      setPhone((p) => p || user.phone || '');
+    }
+  }, [user]);
+
+  const { data: store } = useQuery({
+    queryKey: ['cart-store', currentStoreId],
+    queryFn: async () => (await storeService.getAllStores()).find((s) => s.id === currentStoreId) || null,
+    enabled: isOpen && !!currentStoreId,
+  });
+
+  const { data: quote } = useQuery({
+    queryKey: ['quote', store?.id, coords?.lat, coords?.lng],
+    queryFn: () => deliveryService.quote({ pickupLat: store?.latitude, pickupLng: store?.longitude, destLat: coords?.lat, destLng: coords?.lng }),
+    enabled: isOpen && !!store && step !== 'success',
+  });
 
   if (!isOpen) return null;
 
-  const estimatedDeliveryFee = 500;
-  const totalAmount = subtotal + (items.length > 0 ? estimatedDeliveryFee : 0);
+  const fee = items.length > 0 ? quote?.fee ?? 0 : 0;
+  const total = subtotal + fee;
 
-  const handleCheckout = async (e: React.FormEvent) => {
+  const close = () => {
+    onClose();
+    if (step === 'success') { setStep('cart'); setDone(null); }
+  };
+
+  const locate = () => {
+    if (!navigator.geolocation) { setError("La localisation n'est pas disponible sur cet appareil."); return; }
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      (p) => { setCoords({ lat: p.coords.latitude, lng: p.coords.longitude }); setLocating(false); setError(null); },
+      () => { setLocating(false); setError("Position refusée. Décrivez votre adresse, le tarif sera estimé."); },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  };
+
+  const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user) {
-      onClose();
-      navigate('/login?redirect=/marketplace');
-      return;
-    }
-
+    if (!user) { close(); navigate('/login?redirect=/marketplace'); return; }
     if (!currentStoreId || items.length === 0) return;
-
+    setBusy(true);
+    setError(null);
     try {
-      setIsSubmitting(true);
       const order = await orderService.createOrder({
         customerId: user.id,
         storeId: currentStoreId,
-        shippingName,
-        shippingPhone,
-        shippingAddress,
-        notes,
-        items: items.map((i) => ({
-          productId: i.product.id,
-          productName: i.product.name,
-          productPrice: i.product.price,
-          quantity: i.quantity,
-        })),
+        shippingName: name.trim(),
+        shippingPhone: phone.trim(),
+        shippingAddress: address.trim(),
+        shippingLatitude: coords?.lat ?? null,
+        shippingLongitude: coords?.lng ?? null,
+        notes: notes.trim() || undefined,
+        paymentMethod: method,
+        items: items.map((i) => ({ productId: i.product.id, quantity: i.quantity })),
       });
-
-      setCreatedOrder(order);
       clearCart();
+      if (method === 'mobile_money') {
+        try {
+          const pay = await paymentService.payOrder({ orderId: order.id, phone: phone.trim() });
+          if (pay.payment_url) { window.location.href = pay.payment_url; return; }
+          setDone({ code: order.tracking_code, message: pay.message });
+        } catch (payErr) {
+          setDone({ code: order.tracking_code, message: `Commande enregistrée, mais le paiement n'a pas démarré : ${payErr instanceof Error ? payErr.message : 'erreur'}. Vous pouvez le relancer depuis « Mes commandes ».` });
+        }
+      } else {
+        setDone({ code: order.tracking_code });
+      }
       setStep('success');
-    } catch (err: any) {
-      alert(err.message || 'Erreur lors de la validation de la commande');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'La commande a échoué');
     } finally {
-      setIsSubmitting(false);
+      setBusy(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 overflow-hidden">
-      <div
-        className="absolute inset-0 bg-slate-900/40 backdrop-blur-xs transition-opacity"
-        onClick={onClose}
-      />
+    <div className="fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label="Panier">
+      <div className="absolute inset-0 bg-ink/50" onClick={close} />
+      <div className="absolute inset-y-0 right-0 w-full max-w-md bg-paper shadow-2xl flex flex-col">
+        <div className="px-5 h-16 border-b border-slate-200 flex items-center justify-between shrink-0">
+          <h2 className="font-display text-lg font-semibold">
+            {step === 'cart' && `Panier (${itemCount})`}
+            {step === 'checkout' && 'Livraison et paiement'}
+            {step === 'success' && 'Commande envoyée'}
+          </h2>
+          <button onClick={close} aria-label="Fermer" className="p-2 rounded-lg text-slate-500 hover:bg-slate-100"><X className="w-5 h-5" /></button>
+        </div>
 
-      <div className="fixed inset-y-0 right-0 max-w-full flex pl-10">
-        <div className="w-screen max-w-md bg-white shadow-2xl flex flex-col text-left">
-          {/* Header */}
-          <div className="px-6 py-5 border-b border-slate-200 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <ShoppingBag className="w-5 h-5 text-slate-800" />
-              <h2 className="text-base font-bold text-slate-900">
-                {step === 'cart' && `Mon Panier (${itemCount})`}
-                {step === 'checkout' && 'Livraison & Commande'}
-                {step === 'success' && 'Commande confirmée'}
-              </h2>
+        <div className="flex-1 overflow-y-auto p-5">
+          {step === 'cart' && (items.length === 0 ? (
+            <div className="text-center py-16 text-slate-600">
+              <ShoppingBag className="w-10 h-10 mx-auto text-slate-300 mb-3" aria-hidden="true" />
+              <p className="font-medium text-ink">Votre panier est vide</p>
+              <p className="text-sm mt-1">Choisissez une boutique et ajoutez des produits.</p>
+              <Link to="/marketplace" onClick={close}><Button className="mt-5" variant="dark">Voir la marketplace</Button></Link>
             </div>
-            <button
-              onClick={onClose}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-
-          {/* Body */}
-          <div className="flex-1 overflow-y-auto p-6 space-y-4">
-            {step === 'cart' && (
-              <>
-                {items.length === 0 ? (
-                  <div className="h-full flex flex-col items-center justify-center text-center py-12 text-slate-500">
-                    <ShoppingBag className="w-12 h-12 stroke-[1.2] text-slate-300 mb-3" />
-                    <p className="text-sm font-semibold text-slate-800">Votre panier est vide</p>
-                    <p className="text-xs text-slate-500 mt-1">Découvrez les boutiques et ajoutez vos produits.</p>
+          ) : (
+            <ul className="space-y-3">
+              {items.map(({ product, quantity }) => (
+                <li key={product.id} className="bg-white border border-slate-200 rounded-xl p-3 flex items-center gap-3">
+                  <div className="flex-1 min-w-0">
+                    <p className="font-medium truncate">{product.name}</p>
+                    <p className="text-sm text-slate-600">{formatCurrency(product.price, product.currency)}</p>
                   </div>
-                ) : (
-                  <div className="space-y-3">
-                    {items.map(({ product, quantity }) => (
-                      <div
-                        key={product.id}
-                        className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 bg-white"
-                      >
-                        <div className="flex-1 min-w-0">
-                          <p className="text-sm font-semibold text-slate-900 truncate">
-                            {product.name}
-                          </p>
-                          <p className="text-xs text-emerald-700 font-medium">
-                            {formatCurrency(product.price, product.currency)}
-                          </p>
-                        </div>
-
-                        {/* Quantity controls */}
-                        <div className="flex items-center border border-slate-200 rounded-lg overflow-hidden bg-slate-50">
-                          <button
-                            onClick={() => updateQuantity(product.id, quantity - 1)}
-                            className="p-1.5 hover:bg-slate-200 text-slate-600"
-                          >
-                            <Minus className="w-3.5 h-3.5" />
-                          </button>
-                          <span className="px-2 text-xs font-semibold text-slate-800">
-                            {quantity}
-                          </span>
-                          <button
-                            onClick={() => updateQuantity(product.id, quantity + 1)}
-                            className="p-1.5 hover:bg-slate-200 text-slate-600"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-
-                        <button
-                          onClick={() => removeItem(product.id)}
-                          className="p-1.5 text-slate-400 hover:text-rose-600"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    ))}
+                  <div className="flex items-center gap-1">
+                    <button aria-label="Retirer une unité" onClick={() => updateQuantity(product.id, quantity - 1)} className="w-8 h-8 rounded-lg border border-slate-300 flex items-center justify-center"><Minus className="w-4 h-4" /></button>
+                    <span className="w-7 text-center tabular-nums">{quantity}</span>
+                    <button aria-label="Ajouter une unité" onClick={() => updateQuantity(product.id, quantity + 1)} className="w-8 h-8 rounded-lg border border-slate-300 flex items-center justify-center"><Plus className="w-4 h-4" /></button>
                   </div>
-                )}
-              </>
-            )}
+                  <button aria-label={`Supprimer ${product.name}`} onClick={() => removeItem(product.id)} className="p-2 text-slate-400 hover:text-laterite"><Trash2 className="w-4 h-4" /></button>
+                </li>
+              ))}
+            </ul>
+          ))}
 
-            {step === 'checkout' && (
-              <form id="checkout-form" onSubmit={handleCheckout} className="space-y-4">
-                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 space-y-1">
-                  <span className="font-semibold text-slate-800 flex items-center gap-1.5">
-                    <MapPin className="w-3.5 h-3.5 text-emerald-600" />
-                    Adresse de livraison au Bénin
-                  </span>
-                  <p>Le livreur se rendra à cette adresse avec votre commande.</p>
-                </div>
-
-                <Input
-                  label="Nom complet du destinataire"
-                  required
-                  value={shippingName}
-                  onChange={(e) => setShippingName(e.target.value)}
-                  placeholder="Ex: Jean Agossa"
-                />
-
-                <Input
-                  label="Numéro de téléphone (Bénin)"
-                  required
-                  type="tel"
-                  value={shippingPhone}
-                  onChange={(e) => setShippingPhone(e.target.value)}
-                  placeholder="Ex: +229 97 00 00 00"
-                />
-
-                <Input
-                  label="Quartier / Adresse précise"
-                  required
-                  value={shippingAddress}
-                  onChange={(e) => setShippingAddress(e.target.value)}
-                  placeholder="Ex: Cotonou, Haie Vive près de l'église"
-                />
-
-                <div className="space-y-1 text-left">
-                  <label className="text-xs font-semibold text-slate-700">Instructions pour le livreur (facultatif)</label>
-                  <textarea
-                    rows={2}
-                    value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
-                    placeholder="Ex: Portail bleu à côté de la pharmacie"
-                    className="w-full rounded-lg border border-slate-300 p-2 text-xs focus:ring-2 focus:ring-slate-900 focus:outline-none"
-                  />
-                </div>
-              </form>
-            )}
-
-            {step === 'success' && (
-              <div className="text-center py-8 space-y-4">
-                <div className="w-14 h-14 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
-                  <CheckCircle2 className="w-8 h-8" />
-                </div>
-                <h3 className="text-lg font-bold text-slate-900">Commande validée !</h3>
-                <p className="text-xs text-slate-500 max-w-xs mx-auto">
-                  Votre commande a été transmise au vendeur. Une livraison automatique a été générée.
-                </p>
-
-                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-left space-y-2">
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">N° Commande:</span>
-                    <span className="font-mono font-bold text-slate-800">{createdOrder?.id?.slice(0, 8)}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">Total payé:</span>
-                    <span className="font-bold text-slate-900">{formatCurrency(createdOrder?.total || totalAmount)}</span>
-                  </div>
-                </div>
-
-                <div className="pt-4 space-y-2">
-                  <Button
-                    variant="primary"
-                    className="w-full"
-                    onClick={() => {
-                      onClose();
-                      navigate('/my-orders');
-                    }}
-                  >
-                    Voir mes commandes
-                  </Button>
-                  <Button
-                    variant="outline"
-                    className="w-full"
-                    onClick={() => {
-                      onClose();
-                      navigate('/marketplace');
-                    }}
-                  >
-                    Continuer mes achats
-                  </Button>
-                </div>
+          {step === 'checkout' && (
+            <form id="checkout" onSubmit={submit} className="space-y-4">
+              <Input label="Nom du destinataire" required value={name} onChange={(e) => setName(e.target.value)} />
+              <Input label="Téléphone" type="tel" required value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+229 01 90 00 00 00" />
+              <div>
+                <Input label="Adresse de livraison" required value={address} onChange={(e) => setAddress(e.target.value)} placeholder="Quartier, rue, repère connu" />
+                <button type="button" onClick={locate} className="mt-2 inline-flex items-center gap-1.5 text-sm font-medium underline underline-offset-2">
+                  <LocateFixed className="w-4 h-4" aria-hidden="true" />
+                  {locating ? 'Localisation…' : coords ? 'Position enregistrée, mettre à jour' : 'Utiliser ma position'}
+                </button>
               </div>
-            )}
-          </div>
+              <Input label="Précisions pour le livreur (facultatif)" value={notes} onChange={(e) => setNotes(e.target.value)} />
 
-          {/* Footer with totals */}
-          {items.length > 0 && step !== 'success' && (
-            <div className="p-6 border-t border-slate-200 bg-slate-50 space-y-4">
-              <div className="space-y-1.5 text-xs">
-                <div className="flex justify-between text-slate-600">
-                  <span>Sous-total:</span>
-                  <span className="font-medium text-slate-900">{formatCurrency(subtotal)}</span>
+              <fieldset>
+                <legend className="text-sm font-medium text-slate-700 mb-2">Paiement</legend>
+                <div className="space-y-2">
+                  {([['cash', 'À la livraison', 'Vous payez le livreur en espèces.'], ['mobile_money', 'Mobile Money', 'MTN MoMo ou Moov Money, via FedaPay.']] as const).map(([v, t, d]) => (
+                    <label key={v} className={`flex gap-3 p-3 rounded-xl border cursor-pointer bg-white ${method === v ? 'border-ink ring-1 ring-ink' : 'border-slate-300'}`}>
+                      <input type="radio" name="pay" className="mt-1 accent-ink" checked={method === v} onChange={() => setMethod(v)} />
+                      <span><span className="block font-medium">{t}</span><span className="block text-sm text-slate-600">{d}</span></span>
+                    </label>
+                  ))}
                 </div>
-                <div className="flex justify-between text-slate-600">
-                  <span>Frais de livraison:</span>
-                  <span className="font-medium text-slate-900">{formatCurrency(estimatedDeliveryFee)}</span>
-                </div>
-                <div className="border-t border-slate-200 pt-2 flex justify-between text-sm font-bold text-slate-900">
-                  <span>Total:</span>
-                  <span className="text-emerald-700">{formatCurrency(totalAmount)}</span>
-                </div>
+              </fieldset>
+              {error && <p role="alert" className="text-sm text-laterite">{error}</p>}
+            </form>
+          )}
+
+          {step === 'success' && (
+            <div className="text-center py-10">
+              <CheckCircle2 className="w-12 h-12 mx-auto text-savane" aria-hidden="true" />
+              <p className="font-display text-xl font-semibold mt-3">Le commerçant a reçu votre commande</p>
+              {done?.message && <p className="text-sm text-slate-600 mt-2">{done.message}</p>}
+              <p className="text-sm text-slate-600 mt-2">Un livreur est appelé dès que la commande est prête.</p>
+              <div className="mt-6 flex flex-col gap-2">
+                <Link to="/my-orders" onClick={close}><Button variant="dark" className="w-full">Voir mes commandes</Button></Link>
+                <Button variant="ghost" onClick={close}>Continuer mes achats</Button>
               </div>
-
-              {step === 'cart' ? (
-                <Button
-                  onClick={() => {
-                    if (!user) {
-                      onClose();
-                      navigate('/login?redirect=/marketplace');
-                    } else {
-                      setStep('checkout');
-                    }
-                  }}
-                  variant="primary"
-                  className="w-full"
-                  size="lg"
-                >
-                  Passer la commande
-                  <ArrowRight className="w-4 h-4" />
-                </Button>
-              ) : (
-                <div className="flex gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    className="flex-1"
-                    onClick={() => setStep('cart')}
-                  >
-                    Retour
-                  </Button>
-                  <Button
-                    type="submit"
-                    form="checkout-form"
-                    variant="primary"
-                    className="flex-2"
-                    isLoading={isSubmitting}
-                  >
-                    Confirmer et Livrer
-                  </Button>
-                </div>
-              )}
             </div>
           )}
         </div>
+
+        {step !== 'success' && items.length > 0 && (
+          <div className="border-t border-slate-200 bg-white p-5 space-y-3 shrink-0">
+            <dl className="text-sm space-y-1">
+              <div className="flex justify-between"><dt className="text-slate-600">Sous-total</dt><dd className="tabular-nums">{formatCurrency(subtotal)}</dd></div>
+              <div className="flex justify-between"><dt className="text-slate-600">Livraison{quote ? ` (${quote.distance_km} km${coords ? '' : ', estimée'})` : ''}</dt><dd className="tabular-nums">{quote ? formatCurrency(fee) : '…'}</dd></div>
+              <div className="flex justify-between font-semibold text-base pt-1"><dt>Total</dt><dd className="tabular-nums">{formatCurrency(total)}</dd></div>
+            </dl>
+            {step === 'cart' ? (
+              <Button className="w-full" size="lg" onClick={() => (user ? setStep('checkout') : (close(), navigate('/login?redirect=/marketplace')))}>
+                {user ? 'Continuer' : 'Se connecter pour commander'}
+              </Button>
+            ) : (
+              <div className="flex gap-2">
+                <Button variant="outline" onClick={() => setStep('cart')}>Retour</Button>
+                <Button type="submit" form="checkout" size="lg" className="flex-1" isLoading={busy}>Commander</Button>
+              </div>
+            )}
+            <p className="text-xs text-slate-500">Prix et frais de livraison sont vérifiés par Livo au moment de la commande.</p>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -1,6 +1,7 @@
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 import { localDb } from './localDb';
 import { DriverLocation, Delivery, DriverProfile } from '../types/database.types';
+import { deliveryService } from './deliveryService';
 
 export const driverService = {
   // Get driver profile details
@@ -32,7 +33,7 @@ export const driverService = {
 
   // Toggle availability boolean
   async setAvailability(driverId: string, isAvailable: boolean): Promise<void> {
-    return this.updateAvailability(driverId, isAvailable ? 'available' : 'offline');
+    return driverService.updateAvailability(driverId, isAvailable ? 'available' : 'offline');
   },
 
   // Update driver status: 'available' | 'busy' | 'offline'
@@ -91,30 +92,9 @@ export const driverService = {
       .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
   },
 
-  // Claim a delivery atomically
+  // Prise en charge atomique d'une course
   async claimDelivery(deliveryId: string, driverId: string): Promise<Delivery> {
-    if (isSupabaseConfigured()) {
-      const { data, error } = await supabase.rpc('claim_delivery_by_driver', {
-        p_delivery_id: deliveryId,
-        p_driver_id: driverId,
-      });
-
-      if (error) throw new Error(error.message);
-      return data;
-    }
-
-    const d = localDb.getDeliveries().find((item) => item.id === deliveryId);
-    if (!d) throw new Error('Livraison introuvable');
-    if (d.driver_id) throw new Error('Cette livraison a déjà été attribuée à un autre coursier');
-
-    const updated: Delivery = {
-      ...d,
-      driver_id: driverId,
-      status: 'driver_assigned',
-      updated_at: new Date().toISOString(),
-    };
-
-    return localDb.saveDelivery(updated);
+    return deliveryService.acceptDelivery(deliveryId, driverId);
   },
 
   // Broadcast driver GPS coordinates
@@ -149,7 +129,7 @@ export const driverService = {
     speed?: number;
     heading?: number;
   }): Promise<void> {
-    return this.updateLocation(
+    return driverService.updateLocation(
       params.driverId,
       params.deliveryId || null,
       params.latitude,
@@ -177,24 +157,14 @@ export const driverService = {
     );
   },
 
-  // Calculate real driver earnings from delivered orders only
+  // Gains réels : montant figé au moment de la livraison (frais moins commission)
   async getDriverEarnings(driverId: string): Promise<{
     totalEarnings: number;
     deliveredCount: number;
     deliveries: Delivery[];
   }> {
-    const deliveries = (await this.getDriverDeliveries(driverId)).filter((d) => d.status === 'delivered');
-
-    // Driver receives 80% of delivery fee (20% platform commission)
-    const totalEarnings = deliveries.reduce(
-      (sum, d) => sum + Math.round(Number(d.delivery_fee) * 0.8),
-      0
-    );
-
-    return {
-      totalEarnings,
-      deliveredCount: deliveries.length,
-      deliveries,
-    };
+    const deliveries = (await driverService.getDriverDeliveries(driverId)).filter((d) => d.status === 'delivered');
+    const totalEarnings = deliveries.reduce((sum, d) => sum + Number(d.driver_earning || 0), 0);
+    return { totalEarnings, deliveredCount: deliveries.length, deliveries };
   },
 };

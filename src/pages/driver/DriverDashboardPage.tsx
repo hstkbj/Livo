@@ -1,267 +1,181 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { MapPin, Navigation, Phone, Power, Wallet } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { driverService } from '../../services/driverService';
 import { deliveryService } from '../../services/deliveryService';
-import { DriverProfile, Delivery } from '../../types/database.types';
-import { formatCurrency } from '../../lib/utils';
-import { COTONOU_COORDS } from '../../lib/distance';
+import { VEHICLE_LABEL } from '../../services/authService';
 import { Button } from '../../components/ui/Button';
 import { Badge } from '../../components/ui/Badge';
-import { EmptyState } from '../../components/ui/EmptyState';
-import {
-  Bike,
-  Navigation,
-  MapPin,
-  Power,
-  Coins,
-  Package,
-  CheckCircle2,
-  RefreshCw,
-} from 'lucide-react';
+import { formatCurrency } from '../../lib/utils';
+import { ACTIVE_DELIVERY_STATUSES, DELIVERY_STATUS, driverNextActions, splitDeliveryFee } from '../../lib/workflow';
+import type { Delivery, DeliveryStatus } from '../../types/database.types';
 
 export const DriverDashboardPage: React.FC = () => {
-  const { user } = useAuth();
-  const [profile, setProfile] = useState<DriverProfile | null>(null);
-  const [availableDeliveries, setAvailableDeliveries] = useState<Delivery[]>([]);
-  const [activeDeliveries, setActiveDeliveries] = useState<Delivery[]>([]);
-  const [claimingId, setClaimingId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const { user, refreshProfile } = useAuth();
+  const qc = useQueryClient();
+  const [error, setError] = useState<string | null>(null);
+  const [sharing, setSharing] = useState(false);
+  const watchId = useRef<number | null>(null);
 
-  const loadDriverData = async () => {
-    if (!user?.id) return;
-    try {
-      setLoading(true);
-      const [prof, avail, active] = await Promise.all([
-        driverService.getDriverProfile(user.id),
-        driverService.getAvailableDeliveries(),
-        driverService.getDriverDeliveries(user.id),
-      ]);
-      setProfile(prof);
-      setAvailableDeliveries(avail);
-      setActiveDeliveries(active.filter((d) => d.status !== 'delivered' && d.status !== 'cancelled'));
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoading(false);
-    }
-  };
+  const approved = !!user?.is_driver_approved;
+  const online = user?.driver_status === 'available' || user?.driver_status === 'busy';
 
+  const { data: mine = [] } = useQuery({
+    queryKey: ['driver', 'mine', user?.id],
+    queryFn: () => driverService.getDriverDeliveries(user!.id),
+    enabled: !!user?.id && approved,
+    refetchInterval: 8000,
+  });
+  const { data: available = [] } = useQuery({
+    queryKey: ['driver', 'available'],
+    queryFn: () => deliveryService.getAvailableDeliveries(),
+    enabled: approved && online,
+    refetchInterval: 8000,
+  });
+
+  const active = mine.filter((d) => ACTIVE_DELIVERY_STATUSES.includes(d.status));
+  const refetch = () => { qc.invalidateQueries({ queryKey: ['driver'] }); refreshProfile(); };
+  const fail = (e: unknown) => setError(e instanceof Error ? e.message : 'Action impossible');
+
+  const toggle = useMutation({
+    mutationFn: () => driverService.setAvailability(user!.id, !online),
+    onSuccess: () => { setError(null); refetch(); },
+    onError: fail,
+  });
+  const accept = useMutation({
+    mutationFn: (id: string) => deliveryService.acceptDelivery(id, user!.id),
+    onSuccess: () => { setError(null); refetch(); },
+    onError: (e) => { fail(e); refetch(); },
+  });
+  const advance = useMutation({
+    mutationFn: ({ id, status }: { id: string; status: DeliveryStatus }) => deliveryService.updateDeliveryStatus(id, status),
+    onSuccess: () => { setError(null); refetch(); },
+    onError: fail,
+  });
+  const release = useMutation({
+    mutationFn: (id: string) => deliveryService.releaseDelivery(id),
+    onSuccess: refetch,
+    onError: fail,
+  });
+
+  // Partage de position : seulement pendant une course et à la demande du livreur.
   useEffect(() => {
-    loadDriverData();
-    const interval = setInterval(loadDriverData, 10000); // Polling for new delivery missions
-    return () => clearInterval(interval);
-  }, [user?.id]);
+    if (!sharing || !user?.id || !navigator.geolocation) return;
+    watchId.current = navigator.geolocation.watchPosition(
+      (p) => {
+        const current = active[0];
+        driverService.updateDriverLocation({
+          driverId: user.id, deliveryId: current?.id ?? null,
+          latitude: p.coords.latitude, longitude: p.coords.longitude, heading: p.coords.heading ?? 0,
+        }).catch(() => undefined);
+      },
+      () => { setSharing(false); setError('Position indisponible. Autorisez la localisation dans votre navigateur.'); },
+      { enableHighAccuracy: true, maximumAge: 5000 }
+    );
+    return () => { if (watchId.current != null) navigator.geolocation.clearWatch(watchId.current); };
+  }, [sharing, user?.id, active[0]?.id]);
 
-  const toggleAvailability = async () => {
-    if (!user?.id || !profile) return;
-    const nextStatus = !profile.is_available;
-    await driverService.setAvailability(user.id, nextStatus);
-    setProfile((prev) => (prev ? { ...prev, is_available: nextStatus } : prev));
-  };
+  if (!user) return null;
 
-  const handleClaim = async (deliveryId: string) => {
-    if (!user?.id) return;
-    try {
-      setClaimingId(deliveryId);
-      await driverService.claimDelivery(deliveryId, user.id);
-      await loadDriverData();
-    } catch (err: any) {
-      alert(err.message || "Impossible d'assigner la course");
-    } finally {
-      setClaimingId(null);
-    }
-  };
-
-  // Broadcast current GPS location for active prototype
-  const handleUpdateGps = () => {
-    if (!user?.id) return;
-    if (navigator.geolocation) {
-      navigator.geolocation.getCurrentPosition(
-        async (pos) => {
-          await driverService.updateDriverLocation({
-            driverId: user.id,
-            latitude: pos.coords.latitude,
-            longitude: pos.coords.longitude,
-            speed: pos.coords.speed || 25,
-            heading: pos.coords.heading || 90,
-          });
-          alert('Coordonnées GPS mises à jour avec succès !');
-        },
-        async () => {
-          // Fallback coords
-          await driverService.updateDriverLocation({
-            driverId: user.id,
-            latitude: COTONOU_COORDS.lat,
-            longitude: COTONOU_COORDS.lng,
-          });
-          alert('Position par défaut Cotonou mise à jour.');
-        }
-      );
-    }
-  };
-
-  if (!user) {
+  if (!approved) {
     return (
-      <div className="max-w-md mx-auto py-16 text-center space-y-4">
-        <p className="text-sm text-slate-500">Connectez-vous pour accéder à votre espace livreur.</p>
-        <Link to="/login">
-          <Button variant="primary" size="sm">Connexion</Button>
-        </Link>
+      <div className="max-w-xl mx-auto px-4 py-16 text-center">
+        <h1 className="font-display text-3xl font-semibold">Compte en cours de validation</h1>
+        <p className="text-slate-600 mt-3">L'équipe Livo vérifie votre inscription. Vous recevrez une notification dès que vous pourrez prendre des courses.</p>
       </div>
     );
   }
 
+  const earningPreview = (d: Delivery) => splitDeliveryFee(d.delivery_fee, 15).driver;
+
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 text-left space-y-8">
-      {/* Driver Status Card */}
-      <div className="p-6 sm:p-8 rounded-3xl bg-slate-900 text-white flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6 shadow-xl">
-        <div className="flex items-center gap-4">
-          <div className="w-14 h-14 rounded-2xl bg-blue-600 text-white flex items-center justify-center font-bold text-2xl shrink-0">
-            <Bike className="w-8 h-8" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-xl font-bold">{user.full_name || 'Coursier'}</h1>
-              <Badge variant={profile?.is_available ? 'success' : 'outline'} className="text-[10px]">
-                {profile?.is_available ? 'En service' : 'Hors service'}
-              </Badge>
-            </div>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Véhicule: {profile?.vehicle_type || 'Moto'} &bull; Bénin
-            </p>
-          </div>
+    <div className="max-w-3xl mx-auto px-4 sm:px-6 py-8 space-y-8">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="font-display text-3xl font-semibold">{user.full_name}</h1>
+          <p className="text-slate-600">{VEHICLE_LABEL[user.vehicle_type as keyof typeof VEHICLE_LABEL] || user.vehicle_type}</p>
         </div>
-
-        <div className="flex flex-wrap items-center gap-3">
-          <button
-            onClick={toggleAvailability}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 transition-all ${
-              profile?.is_available
-                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/30'
-                : 'bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700'
-            }`}
-          >
-            <Power className="w-4 h-4" />
-            {profile?.is_available ? 'Passer Hors Ligne' : 'Passer En Ligne'}
-          </button>
-
-          <Button variant="outline" size="sm" onClick={handleUpdateGps} className="bg-slate-800 text-white border-slate-700">
-            <Navigation className="w-3.5 h-3.5 text-blue-400" />
-            Diffuser mon GPS
-          </Button>
-        </div>
+        <Button variant={online ? 'outline' : 'primary'} size="lg" isLoading={toggle.isPending} onClick={() => toggle.mutate()}>
+          <Power className="w-5 h-5" />{online ? 'Me mettre hors ligne' : 'Me mettre en ligne'}
+        </Button>
       </div>
 
-      {/* Active Missions */}
-      {activeDeliveries.length > 0 && (
-        <div className="space-y-4">
-          <h2 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-            Missions en cours ({activeDeliveries.length})
-          </h2>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {activeDeliveries.map((del) => (
-              <div
-                key={del.id}
-                className="p-5 rounded-2xl border-2 border-blue-500 bg-white shadow-xs space-y-4"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="font-mono text-xs font-bold text-slate-900">
-                    #{del.tracking_code}
-                  </span>
-                  <Badge variant="info">{del.status}</Badge>
-                </div>
+      {error && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 text-rose-900 text-sm px-4 py-2.5">{error}</div>}
 
-                <div className="text-xs space-y-1">
-                  <p className="text-slate-600 font-medium">Colis: {del.package_description}</p>
-                  <p className="text-slate-500">De: {del.pickup_address}</p>
-                  <p className="text-slate-500">À: {del.destination_address || 'En attente'}</p>
+      <section aria-labelledby="active">
+        <h2 id="active" className="font-display text-xl font-semibold mb-3">Ma course en cours</h2>
+        {active.length === 0 ? (
+          <p className="bg-white border border-dashed border-slate-300 rounded-xl p-6 text-slate-600">
+            {online ? 'Aucune course pour le moment. Choisissez-en une ci-dessous.' : 'Passez en ligne pour voir les courses disponibles.'}
+          </p>
+        ) : (
+          <ul className="space-y-4">
+            {active.map((d) => (
+              <li key={d.id} className="bg-white border-2 border-ink rounded-xl p-5 space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <Badge variant={DELIVERY_STATUS[d.status].tone}>{DELIVERY_STATUS[d.status].label}</Badge>
+                  <span className="font-mono text-xs">{d.tracking_code}</span>
                 </div>
-
-                <div className="flex items-center justify-between pt-2 border-t border-slate-100">
-                  <span className="text-xs font-bold text-emerald-700">
-                    Gain: {formatCurrency(del.delivery_fee, del.currency)}
-                  </span>
-                  <Link to="/driver/deliveries">
-                    <Button variant="primary" size="sm" className="text-xs">
-                      Mettre à jour la course
+                <ol className="space-y-2 text-sm">
+                  <li className="flex gap-2"><MapPin className="w-4 h-4 mt-0.5 shrink-0 text-slate-500" aria-hidden="true" /><span><b>Récupérer</b> chez {d.sender_name} : {d.pickup_address}
+                    {d.sender_phone && <a className="ml-2 underline" href={`tel:${d.sender_phone}`}><Phone className="inline w-3.5 h-3.5" /> {d.sender_phone}</a>}</span></li>
+                  <li className="flex gap-2"><Navigation className="w-4 h-4 mt-0.5 shrink-0 text-slate-500" aria-hidden="true" /><span><b>Livrer</b> à {d.recipient_name || 'destinataire'} : {d.destination_address || 'adresse à confirmer avec le destinataire'}
+                    {d.recipient_phone && <a className="ml-2 underline" href={`tel:${d.recipient_phone}`}><Phone className="inline w-3.5 h-3.5" /> {d.recipient_phone}</a>}</span></li>
+                </ol>
+                {d.package_description && <p className="text-sm text-slate-600">Colis : {d.package_description}</p>}
+                <div className="flex flex-wrap gap-2">
+                  {driverNextActions(d.status).map((a, i) => (
+                    <Button key={a.status} size="sm" variant={i === 0 ? 'primary' : 'outline'} isLoading={advance.isPending && advance.variables?.id === d.id && advance.variables?.status === a.status}
+                      onClick={() => { if (a.status === 'failed' && !window.confirm('Signaler un échec de livraison ?')) return; advance.mutate({ id: d.id, status: a.status }); }}>
+                      {a.label}
                     </Button>
-                  </Link>
+                  ))}
+                  {d.status === 'driver_assigned' && (
+                    <Button size="sm" variant="ghost" onClick={() => window.confirm('Rendre cette course ?') && release.mutate(d.id)}>Rendre la course</Button>
+                  )}
                 </div>
-              </div>
+                <p className="text-sm text-slate-600">Vous gagnez <b className="text-ink">{formatCurrency(d.driver_earning || earningPreview(d))}</b> sur cette course.</p>
+              </li>
             ))}
-          </div>
-        </div>
+          </ul>
+        )}
+        {active.length > 0 && (
+          <label className="mt-3 flex items-center gap-2 text-sm text-slate-700">
+            <input type="checkbox" className="w-4 h-4 accent-ink" checked={sharing} onChange={(e) => setSharing(e.target.checked)} />
+            Partager ma position avec le client pendant la course
+          </label>
+        )}
+      </section>
+
+      {online && (
+        <section aria-labelledby="avail">
+          <h2 id="avail" className="font-display text-xl font-semibold mb-3">Courses disponibles ({available.length})</h2>
+          {available.length === 0 ? (
+            <p className="bg-white border border-dashed border-slate-300 rounded-xl p-6 text-slate-600">Rien à prendre pour l'instant. La liste se met à jour toute seule.</p>
+          ) : (
+            <ul className="space-y-3">
+              {available.map((d) => (
+                <li key={d.id} className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center gap-4">
+                  <div className="flex-1 min-w-48 text-sm">
+                    <p className="font-medium">{d.pickup_address}</p>
+                    <p className="text-slate-600">vers {d.destination_address || 'adresse à confirmer'} · {d.distance_km} km</p>
+                    {d.package_description && <p className="text-slate-500">{d.package_description}</p>}
+                  </div>
+                  <div className="text-right">
+                    <p className="font-display text-lg font-semibold tabular-nums">{formatCurrency(earningPreview(d))}</p>
+                    <p className="text-xs text-slate-500">pour vous</p>
+                  </div>
+                  <Button size="sm" isLoading={accept.isPending && accept.variables === d.id} onClick={() => accept.mutate(d.id)}>Prendre la course</Button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
       )}
 
-      {/* Available Missions for Grabbing */}
-      <div className="space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-            Courses disponibles à proximité
-          </h2>
-          <button
-            onClick={loadDriverData}
-            className="text-xs font-semibold text-slate-600 hover:text-slate-900 flex items-center gap-1"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            Actualiser
-          </button>
-        </div>
-
-        {availableDeliveries.length === 0 ? (
-          <EmptyState
-            icon={Package}
-            title="Aucune course disponible immédiatement"
-            description="Les nouvelles livraisons de colis créées par les utilisateurs ou les boutiques apparaîtront ici dès leur enregistrement."
-          />
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {availableDeliveries.map((del) => (
-              <div
-                key={del.id}
-                className="p-5 rounded-2xl border border-slate-200 bg-white shadow-xs space-y-4 flex flex-col justify-between"
-              >
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono text-xs font-bold text-slate-900">
-                      #{del.tracking_code}
-                    </span>
-                    <span className="text-sm font-bold text-emerald-700">
-                      {formatCurrency(del.delivery_fee, del.currency)}
-                    </span>
-                  </div>
-
-                  <p className="text-xs font-medium text-slate-800">{del.package_description}</p>
-
-                  <div className="space-y-1 text-xs text-slate-500">
-                    <p className="flex items-center gap-1.5">
-                      <MapPin className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                      <span>{del.pickup_address}</span>
-                    </p>
-                    <p className="flex items-center gap-1.5">
-                      <MapPin className="w-3.5 h-3.5 text-rose-600 shrink-0" />
-                      <span>{del.destination_address || 'Adresse fournie par destinataire'}</span>
-                    </p>
-                  </div>
-                </div>
-
-                <div className="pt-3 border-t border-slate-100 flex gap-2">
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    className="w-full text-xs"
-                    onClick={() => handleClaim(del.id)}
-                    isLoading={claimingId === del.id}
-                  >
-                    Accepter la mission
-                  </Button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+      <Link to="/driver/earnings" className="inline-flex items-center gap-2 text-sm underline underline-offset-2"><Wallet className="w-4 h-4" />Voir mes gains</Link>
     </div>
   );
 };

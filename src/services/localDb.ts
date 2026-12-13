@@ -44,6 +44,8 @@ const DEFAULT_SETTINGS: DeliverySettings = {
   price_per_km: 150,
   min_fee: 500,
   currency: 'FCFA',
+  platform_fee_percent: 15,
+  fallback_distance_km: 3,
   updated_at: new Date().toISOString(),
 };
 
@@ -87,7 +89,10 @@ export const localDb = {
   getCurrentUser: (): Profile | null => {
     try {
       const raw = localStorage.getItem(STORAGE_KEYS.CURRENT_USER);
-      return raw ? JSON.parse(raw) : null;
+      if (!raw) return null;
+      const stored = JSON.parse(raw) as Profile;
+      // Toujours relire la fiche à jour (rôle, validation, disponibilité…).
+      return getTable<Profile>(STORAGE_KEYS.PROFILES).find((p) => p.id === stored.id) || stored;
     } catch {
       return null;
     }

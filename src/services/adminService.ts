@@ -1,263 +1,222 @@
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 import { localDb } from './localDb';
-import { Profile, Delivery, Order, Transaction, DeliverySettings, Store, DriverProfile } from '../types/database.types';
+import { deliveryService, pushLocalNotification, refreshLocalDriverStatus } from './deliveryService';
+import { orderService } from './orderService';
+import { ACTIVE_DELIVERY_STATUSES, WAITING_DELIVERY_STATUSES } from '../lib/workflow';
+import type {
+  Delivery,
+  DeliverySettings,
+  Order,
+  Profile,
+  Store,
+  Transaction,
+  UserRole,
+} from '../types/database.types';
+
+export interface AdminStats {
+  users: number;
+  customers: number;
+  sellers: number;
+  drivers: number;
+  drivers_pending: number;
+  drivers_online: number;
+  stores: number;
+  stores_pending: number;
+  products: number;
+  orders: number;
+  orders_open: number;
+  deliveries: number;
+  deliveries_waiting: number;
+  deliveries_active: number;
+  deliveries_done: number;
+  sales_volume: number;
+  delivery_volume: number;
+  platform_revenue: number;
+  series: { day: string; orders: number; deliveries: number; revenue: number }[];
+}
+
+export type AdminStore = Store & { owner?: Pick<Profile, 'full_name' | 'email' | 'phone'> | null };
+
+function fail(error: { message: string }): never {
+  throw new Error(error.message);
+}
+
+function requireLocalAdmin() {
+  const me = localDb.getCurrentUser();
+  if (!me || !(me.role === 'admin' || me.role === 'superadmin')) throw new Error("Réservé à l'administration");
+  return me;
+}
 
 export const adminService = {
-  // Pure actual statistics computed directly from records
-  async getSystemStats(): Promise<{
-    usersCount: number;
-    driversCount: number;
-    storesCount: number;
-    productsCount: number;
-    ordersCount: number;
-    deliveriesCount: number;
-    completedDeliveriesCount: number;
-    totalVolumeAmount: number;
-    totalRevenue: number;
-    totalUsers: number;
-    totalDeliveries: number;
-    totalOrders: number;
-  }> {
+  async getStats(): Promise<AdminStats> {
     if (isSupabaseConfigured()) {
-      const [
-        { count: usersCount },
-        { count: driversCount },
-        { count: storesCount },
-        { count: productsCount },
-        { count: ordersCount },
-        { count: deliveriesCount },
-        { data: completedDeliveries },
-        { data: allOrders },
-      ] = await Promise.all([
-        supabase.from('profiles').select('*', { count: 'exact', head: true }),
-        supabase.from('profiles').select('*', { count: 'exact', head: true }).eq('role', 'driver'),
-        supabase.from('stores').select('*', { count: 'exact', head: true }),
-        supabase.from('products').select('*', { count: 'exact', head: true }),
-        supabase.from('orders').select('*', { count: 'exact', head: true }),
-        supabase.from('deliveries').select('*', { count: 'exact', head: true }),
-        supabase.from('deliveries').select('delivery_fee').eq('status', 'delivered'),
-        supabase.from('orders').select('total'),
-      ]);
-
-      const volumeFromDeliveries = (completedDeliveries || []).reduce(
-        (sum, d) => sum + Number(d.delivery_fee || 0),
-        0
-      );
-      const volumeFromOrders = (allOrders || []).reduce(
-        (sum, o) => sum + Number(o.total || 0),
-        0
-      );
-      const totalVolume = volumeFromDeliveries + volumeFromOrders;
-
-      return {
-        usersCount: usersCount || 0,
-        driversCount: driversCount || 0,
-        storesCount: storesCount || 0,
-        productsCount: productsCount || 0,
-        ordersCount: ordersCount || 0,
-        deliveriesCount: deliveriesCount || 0,
-        completedDeliveriesCount: (completedDeliveries || []).length,
-        totalVolumeAmount: totalVolume,
-        totalRevenue: totalVolume,
-        totalUsers: usersCount || 0,
-        totalDeliveries: deliveriesCount || 0,
-        totalOrders: ordersCount || 0,
-      };
+      const { data, error } = await supabase.rpc('admin_stats');
+      if (error) fail(error);
+      return data as AdminStats;
     }
 
     const profiles = localDb.getProfiles();
-    const stores = localDb.getStores();
-    const products = localDb.getProducts();
-    const orders = localDb.getOrders();
     const deliveries = localDb.getDeliveries();
-    const completed = deliveries.filter((d) => d.status === 'delivered');
+    const orders = localDb.getOrders();
+    const done = deliveries.filter((d) => d.status === 'delivered');
 
-    const totalOrders = orders.reduce((sum, o) => sum + Number(o.total || 0), 0);
-    const totalDeliveries = completed.reduce((sum, d) => sum + Number(d.delivery_fee || 0), 0);
-    const totalRevenue = totalOrders + totalDeliveries;
+    const series = Array.from({ length: 14 }, (_, i) => {
+      const date = new Date();
+      date.setDate(date.getDate() - (13 - i));
+      const day = date.toISOString().slice(0, 10);
+      return {
+        day,
+        orders: orders.filter((o) => o.created_at.slice(0, 10) === day).length,
+        deliveries: deliveries.filter((d) => d.created_at.slice(0, 10) === day).length,
+        revenue: done.filter((d) => d.delivered_at?.slice(0, 10) === day).reduce((s, d) => s + Number(d.platform_fee), 0),
+      };
+    });
 
     return {
-      usersCount: profiles.length,
-      driversCount: profiles.filter((p) => p.role === 'driver').length,
-      storesCount: stores.length,
-      productsCount: products.length,
-      ordersCount: orders.length,
-      deliveriesCount: deliveries.length,
-      completedDeliveriesCount: completed.length,
-      totalVolumeAmount: totalRevenue,
-      totalRevenue,
-      totalUsers: profiles.length,
-      totalDeliveries: deliveries.length,
-      totalOrders: orders.length,
+      users: profiles.length,
+      customers: profiles.filter((p) => p.role === 'customer').length,
+      sellers: profiles.filter((p) => p.role === 'seller').length,
+      drivers: profiles.filter((p) => p.role === 'driver').length,
+      drivers_pending: profiles.filter((p) => p.role === 'driver' && !p.is_driver_approved).length,
+      drivers_online: profiles.filter((p) => p.role === 'driver' && p.driver_status === 'available').length,
+      stores: localDb.getStores().length,
+      stores_pending: localDb.getStores().filter((s) => s.status === 'pending').length,
+      products: localDb.getProducts().length,
+      orders: orders.length,
+      orders_open: orders.filter((o) => !['delivered', 'cancelled'].includes(o.status)).length,
+      deliveries: deliveries.length,
+      deliveries_waiting: deliveries.filter((d) => WAITING_DELIVERY_STATUSES.includes(d.status)).length,
+      deliveries_active: deliveries.filter((d) => ACTIVE_DELIVERY_STATUSES.includes(d.status)).length,
+      deliveries_done: done.length,
+      sales_volume: orders.filter((o) => o.status === 'delivered').reduce((s, o) => s + Number(o.subtotal), 0),
+      delivery_volume: done.reduce((s, d) => s + Number(d.delivery_fee), 0),
+      platform_revenue: done.reduce((s, d) => s + Number(d.platform_fee), 0),
+      series,
     };
   },
 
-  async getStats() {
-    return this.getSystemStats();
-  },
-
+  // --- Utilisateurs ---------------------------------------------------------
   async getAllProfiles(): Promise<Profile[]> {
     if (isSupabaseConfigured()) {
-      const { data, error } = await supabase
-        .from('profiles')
-        .select('*')
-        .order('created_at', { ascending: false });
-
-      if (error) throw new Error(error.message);
+      const { data, error } = await supabase.from('profiles').select('*').order('created_at', { ascending: false });
+      if (error) fail(error);
       return data || [];
     }
-    return localDb.getProfiles();
+    return [...localDb.getProfiles()].sort((a, b) => b.created_at.localeCompare(a.created_at));
   },
 
-  async getAllDrivers(): Promise<DriverProfile[]> {
-    const profiles = await this.getAllProfiles();
-    return profiles
-      .filter((p) => p.role === 'driver')
-      .map((p) => ({
-        ...p,
-        user_id: p.id,
-        is_verified: p.is_driver_approved,
-        is_available: p.driver_status === 'available',
-        profile: p,
-      }));
-  },
-
-  async getAllStores(): Promise<Store[]> {
+  async setUserRole(userId: string, role: UserRole): Promise<void> {
     if (isSupabaseConfigured()) {
-      const { data, error } = await supabase
-        .from('stores')
-        .select('*')
-        .order('created_at', { ascending: false });
-
-      if (error) throw new Error(error.message);
-      return data || [];
-    }
-    return localDb.getStores();
-  },
-
-  async getAllDeliveries(): Promise<Delivery[]> {
-    if (isSupabaseConfigured()) {
-      const { data, error } = await supabase
-        .from('deliveries')
-        .select('*')
-        .order('created_at', { ascending: false });
-
-      if (error) throw new Error(error.message);
-      return data || [];
-    }
-    return localDb.getDeliveries();
-  },
-
-  async getPricingSettings(): Promise<{
-    base_fee: number;
-    per_km_fee: number;
-    platform_fee_percent: number;
-  }> {
-    if (isSupabaseConfigured()) {
-      const { data } = await supabase
-        .from('delivery_settings')
-        .select('*')
-        .limit(1)
-        .maybeSingle();
-
-      if (data) {
-        return {
-          base_fee: data.base_fee,
-          per_km_fee: data.price_per_km,
-          platform_fee_percent: 15,
-        };
-      }
-    }
-
-    const s = localDb.getDeliverySettings();
-    return {
-      base_fee: s.base_fee,
-      per_km_fee: s.price_per_km,
-      platform_fee_percent: 15,
-    };
-  },
-
-  async updatePricingSettings(settings: {
-    base_fee: number;
-    per_km_fee: number;
-    platform_fee_percent: number;
-  }): Promise<void> {
-    if (isSupabaseConfigured()) {
-      await supabase
-        .from('delivery_settings')
-        .update({
-          base_fee: settings.base_fee,
-          price_per_km: settings.per_km_fee,
-          min_fee: settings.base_fee,
-          updated_at: new Date().toISOString(),
-        })
-        .neq('id', '00000000-0000-0000-0000-000000000000');
+      const { error } = await supabase.rpc('admin_set_user_role', { p_user_id: userId, p_role: role });
+      if (error) fail(error);
       return;
     }
-
-    const current = localDb.getDeliverySettings();
-    localDb.saveDeliverySettings({
-      ...current,
-      base_fee: settings.base_fee,
-      price_per_km: settings.per_km_fee,
-      min_fee: settings.base_fee,
-      updated_at: new Date().toISOString(),
+    const me = requireLocalAdmin();
+    const target = localDb.getProfiles().find((p) => p.id === userId);
+    if (!target) throw new Error('Utilisateur introuvable');
+    if (target.id === me.id) throw new Error('Vous ne pouvez pas modifier votre propre rôle');
+    if ((role === 'admin' || role === 'superadmin' || target.role === 'admin' || target.role === 'superadmin') && me.role !== 'superadmin') {
+      throw new Error('Seul un superadmin peut gérer les administrateurs');
+    }
+    localDb.saveProfile({
+      ...target,
+      role,
+      is_driver_approved: role === 'driver' ? target.is_driver_approved : false,
+      driver_status: role === 'driver' ? target.driver_status : 'offline',
     });
   },
 
-  async toggleDriverApproval(driverId: string, approved: boolean): Promise<void> {
-    if (isSupabaseConfigured()) {
-      const { error } = await supabase
-        .from('profiles')
-        .update({ is_driver_approved: approved, updated_at: new Date().toISOString() })
-        .eq('id', driverId);
+  // --- Livreurs -------------------------------------------------------------
+  async getAllDrivers(): Promise<Profile[]> {
+    const profiles = await adminService.getAllProfiles();
+    return profiles.filter((p) => p.role === 'driver');
+  },
 
-      if (error) throw new Error(error.message);
+  async setDriverApproval(driverId: string, approved: boolean): Promise<void> {
+    if (isSupabaseConfigured()) {
+      const { error } = await supabase.rpc('admin_set_driver_approval', { p_user_id: driverId, p_approved: approved });
+      if (error) fail(error);
       return;
     }
-
-    const p = localDb.getProfiles().find((item) => item.id === driverId);
-    if (p) {
-      localDb.saveProfile({ ...p, is_driver_approved: approved });
-    }
+    requireLocalAdmin();
+    const p = localDb.getProfiles().find((x) => x.id === driverId && x.role === 'driver');
+    if (!p) throw new Error('Livreur introuvable');
+    localDb.saveProfile({ ...p, is_driver_approved: approved, driver_status: approved ? p.driver_status : 'offline' });
+    pushLocalNotification(
+      driverId,
+      approved ? 'Compte livreur validé' : 'Compte livreur suspendu',
+      approved ? 'Vous pouvez maintenant vous mettre en ligne et prendre des courses.' : 'Votre compte livreur est suspendu. Contactez le support.',
+      'system',
+      '/driver/dashboard'
+    );
+    if (!approved) refreshLocalDriverStatus(driverId);
   },
 
-  async setDriverVerification(driverId: string, isVerified: boolean): Promise<void> {
-    return this.toggleDriverApproval(driverId, isVerified);
-  },
-
-  async toggleStoreStatus(storeId: string, isActive: boolean): Promise<void> {
-    const status = isActive ? 'active' : 'suspended';
-    if (isSupabaseConfigured()) {
-      const { error } = await supabase
-        .from('stores')
-        .update({ status, updated_at: new Date().toISOString() })
-        .eq('id', storeId);
-
-      if (error) throw new Error(error.message);
-      return;
-    }
-
-    const s = localDb.getStores().find((item) => item.id === storeId);
-    if (s) {
-      localDb.saveStore({ ...s, status, updated_at: new Date().toISOString() });
-    }
-  },
-
-  async getAllTransactions(): Promise<Transaction[]> {
+  // --- Boutiques ------------------------------------------------------------
+  async getAllStores(): Promise<AdminStore[]> {
     if (isSupabaseConfigured()) {
       const { data, error } = await supabase
-        .from('transactions')
-        .select('*')
+        .from('stores')
+        .select('*, owner:profiles!stores_owner_id_fkey(full_name, email, phone)')
         .order('created_at', { ascending: false });
+      if (error) fail(error);
+      return (data as unknown as AdminStore[]) || [];
+    }
+    const profiles = localDb.getProfiles();
+    return [...localDb.getStores()]
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .map((s) => ({ ...s, owner: profiles.find((p) => p.id === s.owner_id) ?? null }));
+  },
 
-      if (error) throw new Error(error.message);
+  async setStoreStatus(storeId: string, status: Store['status']): Promise<void> {
+    if (isSupabaseConfigured()) {
+      const { error } = await supabase.rpc('admin_set_store_status', { p_store_id: storeId, p_status: status });
+      if (error) fail(error);
+      return;
+    }
+    requireLocalAdmin();
+    const s = localDb.getStores().find((x) => x.id === storeId);
+    if (!s) throw new Error('Boutique introuvable');
+    localDb.saveStore({ ...s, status });
+    pushLocalNotification(
+      s.owner_id,
+      status === 'active' ? 'Boutique validée' : status === 'suspended' ? 'Boutique suspendue' : 'Boutique en attente',
+      status === 'active' ? `${s.name} est visible sur la marketplace.` : `${s.name} n'est plus visible. Contactez le support.`,
+      'system',
+      '/seller/dashboard'
+    );
+  },
+
+  // --- Livraisons et commandes ----------------------------------------------
+  getAllDeliveries(): Promise<Delivery[]> {
+    return deliveryService.getAllDeliveries();
+  },
+  getAllOrders(): Promise<Order[]> {
+    return orderService.getAllOrders();
+  },
+  assignDriver(deliveryId: string, driverId: string) {
+    return deliveryService.assignDriver(deliveryId, driverId);
+  },
+  setDeliveryStatus(deliveryId: string, status: Delivery['status']) {
+    return deliveryService.updateDeliveryStatus(deliveryId, status);
+  },
+
+  // --- Tarification ---------------------------------------------------------
+  getPricingSettings(): Promise<DeliverySettings> {
+    return deliveryService.getDeliverySettings();
+  },
+  updatePricingSettings(settings: Pick<DeliverySettings, 'base_fee' | 'price_per_km' | 'min_fee' | 'platform_fee_percent'>) {
+    if (!isSupabaseConfigured()) requireLocalAdmin();
+    return deliveryService.updateDeliverySettings(settings);
+  },
+
+  // --- Paiements ------------------------------------------------------------
+  async getAllTransactions(): Promise<Transaction[]> {
+    if (isSupabaseConfigured()) {
+      const { data, error } = await supabase.from('transactions').select('*').order('created_at', { ascending: false });
+      if (error) fail(error);
       return data || [];
     }
     return localDb.getTransactions();
-  },
-
-  async getTransactions(): Promise<Transaction[]> {
-    return this.getAllTransactions();
   },
 };

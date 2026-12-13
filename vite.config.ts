@@ -11,31 +11,24 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['favicon.ico', 'icons/*.svg'],
+        includeAssets: ['favicon.svg', 'favicon-48.png', 'apple-touch-icon.png', 'og-image.png'],
         manifest: {
           id: '/',
-          name: 'Livo - Livraison Locale & Marketplace',
-          short_name: 'Livo Bénin',
-          description: 'Plateforme de livraison locale directe de colis et marketplace de commerces de proximité au Bénin.',
-          theme_color: '#0F172A',
-          background_color: '#F8FAFC',
+          name: 'Livo | Livraison express et marketplace',
+          short_name: 'Livo',
+          description: 'Envoyez un colis, commandez chez les commerçants de votre quartier et suivez votre livreur en direct au Bénin.',
+          lang: 'fr',
+          theme_color: '#10231E',
+          background_color: '#F3F5F0',
           display: 'standalone',
           orientation: 'portrait',
           start_url: '/',
           scope: '/',
           icons: [
-            {
-              src: '/icons/icon-192.svg',
-              sizes: '192x192',
-              type: 'image/svg+xml',
-              purpose: 'any'
-            },
-            {
-              src: '/icons/icon-512.svg',
-              sizes: '512x512',
-              type: 'image/svg+xml',
-              purpose: 'any'
-            }
+            { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+            { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+            { src: '/icons/maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+            { src: '/favicon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any' }
           ]
         },
         workbox: {
@@ -52,7 +45,6 @@ export default defineConfig(() => {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modifyâfile watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',
-      // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
     },
   };

@@ -1,125 +1,127 @@
-// Supabase Edge Function: fedapay-create-transaction
-// Safely creates a FedaPay checkout transaction without exposing FEDAPAY_SECRET_KEY to frontend.
+// Edge Function : fedapay-create-transaction
+// Crée un paiement FedaPay pour une commande Mobile Money.
+//
+// Sécurité :
+//  - l'utilisateur est authentifié via son JWT ;
+//  - le montant est lu en base (orders.total), jamais fourni par le navigateur ;
+//  - seule la commande de l'utilisateur, en attente de paiement, peut être payée.
+//
+// Secrets requis : FEDAPAY_SECRET_KEY, FEDAPAY_ENVIRONMENT (sandbox | live), APP_URL
+// Fournis automatiquement par Supabase : SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY
 
-import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-};
+const APP_URL = (Deno.env.get("APP_URL") || "").replace(/\/$/, "");
 
-serve(async (req) => {
-  if (req.method === "OPTIONS") {
-    return new Response("ok", { headers: corsHeaders });
-  }
+function cors(req: Request) {
+  const origin = req.headers.get("origin") || "";
+  // Si APP_URL est défini, seule cette origine est autorisée ; sinon on reflète l'origine (développement).
+  const allowed = APP_URL ? (origin === APP_URL ? origin : APP_URL) : origin || "*";
+  return {
+    "Access-Control-Allow-Origin": allowed,
+    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+    "Vary": "Origin",
+  };
+}
+
+function json(req: Request, body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...cors(req), "Content-Type": "application/json" },
+  });
+}
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: cors(req) });
+  if (req.method !== "POST") return json(req, { error: "Méthode non autorisée" }, 405);
 
   try {
-    const FEDAPAY_SECRET = Deno.env.get("FEDAPAY_SECRET_KEY");
-    const FEDAPAY_ENV = Deno.env.get("FEDAPAY_ENVIRONMENT") || "sandbox";
-    const SUPABASE_URL = Deno.env.get("SUPABASE_URL");
-    const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+    const secret = Deno.env.get("FEDAPAY_SECRET_KEY");
+    const env = Deno.env.get("FEDAPAY_ENVIRONMENT") || "sandbox";
+    const url = Deno.env.get("SUPABASE_URL")!;
+    const anon = Deno.env.get("SUPABASE_ANON_KEY")!;
+    const service = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+
+    if (!secret) {
+      return json(req, { error: "Le paiement Mobile Money n'est pas encore configuré." }, 503);
+    }
 
     const authHeader = req.headers.get("Authorization");
-    if (!authHeader) {
-      return new Response(JSON.stringify({ error: "Non autorisé" }), {
-        status: 401,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
+    if (!authHeader) return json(req, { error: "Non autorisé" }, 401);
+
+    const userClient = createClient(url, anon, { global: { headers: { Authorization: authHeader } } });
+    const { data: { user }, error: authError } = await userClient.auth.getUser();
+    if (authError || !user) return json(req, { error: "Utilisateur non authentifié" }, 401);
+
+    const { order_id, phone } = await req.json();
+    if (!order_id || typeof order_id !== "string") return json(req, { error: "Commande manquante" }, 400);
+
+    const admin = createClient(url, service);
+    const { data: order, error: orderError } = await admin
+      .from("orders")
+      .select("id, customer_id, total, status, payment_method, payment_status, shipping_name, shipping_phone")
+      .eq("id", order_id)
+      .maybeSingle();
+
+    if (orderError || !order || order.customer_id !== user.id) {
+      return json(req, { error: "Commande introuvable" }, 404);
+    }
+    if (order.payment_method !== "mobile_money" || order.payment_status !== "unpaid" || order.status !== "pending") {
+      return json(req, { error: "Cette commande ne peut pas être payée" }, 409);
     }
 
-    const supabase = createClient(SUPABASE_URL!, SUPABASE_SERVICE_ROLE_KEY!);
-    const { data: { user }, error: authError } = await supabase.auth.getUser(
-      authHeader.replace("Bearer ", "")
-    );
+    const base = env === "live" ? "https://api.fedapay.com/v1" : "https://sandbox-api.fedapay.com/v1";
+    const headers = { Authorization: `Bearer ${secret}`, "Content-Type": "application/json" };
+    const amount = Math.round(Number(order.total));
 
-    if (authError || !user) {
-      return new Response(JSON.stringify({ error: "Utilisateur non authentifié" }), {
-        status: 401,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
-    }
-
-    const { amount, description, order_id, delivery_id, callback_url } = await req.json();
-
-    if (!amount || amount <= 0) {
-      return new Response(JSON.stringify({ error: "Montant invalide" }), {
-        status: 400,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
-    }
-
-    // FedaPay API endpoint
-    const fedapayBaseUrl = FEDAPAY_ENV === "live"
-      ? "https://api.fedapay.com/v1"
-      : "https://sandbox-api.fedapay.com/v1";
-
-    let fedapayData: any = null;
-
-    if (FEDAPAY_SECRET) {
-      const response = await fetch(`${fedapayBaseUrl}/transactions`, {
-        method: "POST",
-        headers: {
-          "Authorization": `Bearer ${FEDAPAY_SECRET}`,
-          "Content-Type": "application/json",
+    const created = await fetch(`${base}/transactions`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        description: `Commande Livo #${order.id.slice(0, 8)}`,
+        amount,
+        currency: { iso: "XOF" },
+        callback_url: `${APP_URL || req.headers.get("origin") || ""}/my-orders`,
+        customer: {
+          email: user.email,
+          firstname: order.shipping_name,
+          phone_number: { number: phone || order.shipping_phone, country: "bj" },
         },
-        body: JSON.stringify({
-          description: description || "Paiement Livo",
-          amount: Math.round(amount),
-          currency: { iso: "XOF" },
-          callback_url: callback_url || `${req.headers.get("origin")}/orders`,
-          customer: {
-            email: user.email,
-            firstname: user.user_metadata?.full_name || "Client",
-          },
-        }),
-      });
-
-      fedapayData = await response.json();
-    } else {
-      // Mock gateway response for local/testing without secret key configured yet
-      fedapayData = {
-        v1: {
-          transaction: {
-            id: `test_tx_${Date.now()}`,
-            status: "pending",
-            token: `token_${Date.now()}`,
-            url: `https://checkout.fedapay.com/mock?id=${Date.now()}`,
-          },
-        },
-      };
+      }),
+    });
+    const createdJson = await created.json();
+    const tx = createdJson["v1/transaction"] ?? createdJson?.v1?.transaction;
+    if (!created.ok || !tx?.id) {
+      console.error("FedaPay create error", created.status, JSON.stringify(createdJson).slice(0, 500));
+      return json(req, { error: "Le service de paiement est indisponible. Réessayez dans un instant." }, 502);
     }
 
-    const transactionId = fedapayData?.v1?.transaction?.id || `tx_${Date.now()}`;
-    const paymentUrl = fedapayData?.v1?.transaction?.url || "";
-    const token = fedapayData?.v1?.transaction?.token || "";
+    const tokenRes = await fetch(`${base}/transactions/${tx.id}/token`, { method: "POST", headers });
+    const tokenJson = await tokenRes.json();
+    if (!tokenRes.ok || !tokenJson?.url) {
+      console.error("FedaPay token error", tokenRes.status, JSON.stringify(tokenJson).slice(0, 500));
+      return json(req, { error: "Impossible d'ouvrir la page de paiement. Réessayez." }, 502);
+    }
 
-    // Record pending transaction in Supabase
-    await supabase.from("transactions").insert({
+    const { error: insertError } = await admin.from("transactions").insert({
       user_id: user.id,
-      order_id: order_id || null,
-      delivery_id: delivery_id || null,
+      order_id: order.id,
       provider: "fedapay",
-      provider_transaction_id: String(transactionId),
-      amount: amount,
+      provider_transaction_id: String(tx.id),
+      amount,
       currency: "FCFA",
       status: "pending",
-      metadata: { fedapay_response: fedapayData, token },
+      payment_method: "mobile_money",
+      metadata: { reference: tx.reference ?? null },
     });
+    if (insertError) {
+      console.error("transactions insert", insertError.message);
+      return json(req, { error: "Paiement créé mais non enregistré. Contactez le support." }, 500);
+    }
 
-    return new Response(
-      JSON.stringify({
-        success: true,
-        transaction_id: transactionId,
-        payment_url: paymentUrl,
-        token: token,
-      }),
-      { headers: { ...corsHeaders, "Content-Type": "application/json" } }
-    );
-  } catch (err: any) {
-    return new Response(JSON.stringify({ error: err.message }), {
-      status: 500,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
+    return json(req, { success: true, transaction_id: String(tx.id), payment_url: tokenJson.url });
+  } catch (err) {
+    console.error(err);
+    return json(req, { error: "Erreur interne" }, 500);
   }
 });

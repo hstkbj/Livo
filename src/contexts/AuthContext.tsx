@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useEffect, useState, ReactNode } from 'react';
 import { Profile, UserRole } from '../types/database.types';
-import { authService } from '../services/authService';
+import { authService, type SignUpParams } from '../services/authService';
 import { isSupabaseConfigured, supabase } from '../services/supabaseClient';
 
 interface AuthContextType {
@@ -8,7 +8,7 @@ interface AuthContextType {
   isLoading: boolean;
   isSupabaseLive: boolean;
   signIn: (email: string, pass: string) => Promise<Profile>;
-  signUp: (email: string, pass: string, name: string, role?: UserRole) => Promise<Profile>;
+  signUp: (params: SignUpParams) => Promise<Profile>;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   switchRole: (newRole: UserRole) => Promise<void>;
@@ -63,8 +63,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     return profile;
   };
 
-  const signUp = async (email: string, pass: string, name: string, role?: UserRole) => {
-    const profile = await authService.signUp(email, pass, name, role);
+  const signUp = async (params: SignUpParams) => {
+    const profile = await authService.signUp(params);
     setUser(profile);
     return profile;
   };

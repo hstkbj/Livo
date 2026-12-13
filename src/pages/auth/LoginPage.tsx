@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { AlertCircle } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
-import { ArrowRight, AlertCircle, ShieldCheck } from 'lucide-react';
+import { AuthLayout } from '../../components/auth/AuthLayout';
 
 export const LoginPage: React.FC = () => {
   const [email, setEmail] = useState('');
@@ -11,18 +12,23 @@ export const LoginPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  const { signIn } = useAuth();
+  const { signIn, isSupabaseLive } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams] = useSearchParams();
-  const redirect = searchParams.get('redirect') || '/';
+
+  // Retour vers la page demandée avant la connexion (garde d'accès ou paramètre ?redirect=)
+  const stateFrom = (location.state as { from?: string } | null)?.from;
+  const redirect = stateFrom || searchParams.get('redirect') || '/';
+  const safeRedirect = redirect.startsWith('/') && !redirect.startsWith('//') ? redirect : '/';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
       setLoading(true);
       setError(null);
-      await signIn(email, password);
-      navigate(redirect);
+      await signIn(email.trim(), password);
+      navigate(safeRedirect, { replace: true });
     } catch (err: any) {
       setError(err.message || 'Identifiants invalides');
     } finally {
@@ -31,63 +37,47 @@ export const LoginPage: React.FC = () => {
   };
 
   return (
-    <div className="max-w-md mx-auto px-4 py-12 text-left">
-      <div className="bg-white p-8 rounded-3xl border border-slate-200 shadow-sm space-y-6">
-        <div className="text-center space-y-2">
-          <div className="w-12 h-12 rounded-2xl bg-slate-900 text-white flex items-center justify-center font-bold text-xl mx-auto">
-            <span className="text-emerald-400">L</span>ivo
-          </div>
-          <h1 className="text-xl font-bold text-slate-900">Connexion à Livo</h1>
-          <p className="text-xs text-slate-500">
-            Accédez à vos commandes, vos livraisons et votre espace de travail.
-          </p>
-        </div>
-
-        {error && (
-          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>{error}</span>
-          </div>
-        )}
-
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <Input
-            label="Adresse email"
-            required
-            type="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="votre.email@exemple.com"
-          />
-
-          <Input
-            label="Mot de passe"
-            required
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="••••••••"
-          />
-
-          <Button
-            type="submit"
-            variant="primary"
-            size="lg"
-            className="w-full"
-            isLoading={loading}
-          >
-            Se connecter
-            <ArrowRight className="w-4 h-4" />
-          </Button>
-        </form>
-
-        <div className="pt-2 border-t border-slate-100 text-center text-xs text-slate-500">
+    <AuthLayout
+      title="Content de vous revoir"
+      subtitle="Connectez-vous pour suivre vos commandes, vos colis et gérer votre activité."
+      footer={
+        <>
           Pas encore de compte ?{' '}
-          <Link to="/register" className="font-semibold text-slate-900 hover:underline">
+          <Link to="/register" className="font-semibold text-ink underline underline-offset-4 decoration-zem decoration-2">
             Créer un compte
           </Link>
+        </>
+      }
+    >
+      {error && (
+        <div role="alert" className="mb-5 p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-sm flex items-start gap-2">
+          <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+          <span>{error}</span>
         </div>
-      </div>
-    </div>
+      )}
+
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <Input
+          label="Adresse email"
+          required
+          type="email"
+          autoComplete="email"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          placeholder="nom@exemple.com"
+        />
+        <Input
+          label="Mot de passe"
+          required={isSupabaseLive}
+          type="password"
+          autoComplete="current-password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+        />
+        <Button type="submit" variant="primary" size="lg" className="w-full" isLoading={loading}>
+          Se connecter
+        </Button>
+      </form>
+    </AuthLayout>
   );
 };

@@ -119,7 +119,8 @@ export const storeService = {
           city,
           logo_url: logo_url || null,
           cover_url: cover_url || null,
-          status: 'active',
+          // Une nouvelle boutique est visible après validation par l'administration
+          status: 'pending',
         })
         .select()
         .single();

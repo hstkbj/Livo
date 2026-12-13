@@ -1,1 +1,178 @@
 @import "tailwindcss";
+@import "@fontsource-variable/bricolage-grotesque/index.css";
+@import "@fontsource-variable/instrument-sans/index.css";
+
+/*
+ * Identité Livo
+ * ------------------------------------------------------------------
+ * Ink   : vert nuit, couleur du texte et des surfaces fortes
+ * Zem   : jaune des chemises des zémidjans de Cotonou, couleur d'action
+ * Savane: vert de réussite et de validation
+ * Latérite: rouge de la terre béninoise, réservé aux alertes
+ * Paper : fond gris-vert froid
+ *
+ * Les palettes Tailwind slate / emerald / amber / rose / blue sont remappées
+ * sur ces couleurs : toutes les pages héritent de l'identité sans classes dédiées.
+ */
+@theme {
+  --font-sans: "Instrument Sans Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Bricolage Grotesque Variable", "Instrument Sans Variable", ui-sans-serif, sans-serif;
+
+  /* Marque */
+  --color-ink: #10231e;
+  --color-zem: #ffc21a;
+  --color-zem-deep: #e8a900;
+  --color-savane: #1b7049;
+  --color-laterite: #b93a1f;
+  --color-paper: #f3f5f0;
+
+  /* Neutres teintés vert nuit */
+  --color-slate-50: #f5f7f3;
+  --color-slate-100: #ebefe8;
+  --color-slate-200: #dce2d8;
+  --color-slate-300: #c3ccbe;
+  --color-slate-400: #94a08e;
+  --color-slate-500: #6b786a;
+  --color-slate-600: #4e5a4d;
+  --color-slate-700: #374236;
+  --color-slate-800: #232d24;
+  --color-slate-900: #10231e;
+  --color-slate-950: #0a1713;
+
+  /* Succès : vert savane */
+  --color-emerald-50: #eaf6ef;
+  --color-emerald-100: #d0ecda;
+  --color-emerald-200: #a5d9ba;
+  --color-emerald-300: #72c095;
+  --color-emerald-400: #3fa46f;
+  --color-emerald-500: #23895a;
+  --color-emerald-600: #1b7049;
+  --color-emerald-700: #165a3c;
+  --color-emerald-800: #124730;
+  --color-emerald-900: #0e3825;
+
+  /* Attention : jaune zem */
+  --color-amber-50: #fff8e1;
+  --color-amber-100: #ffefb8;
+  --color-amber-200: #ffe08a;
+  --color-amber-300: #ffd04d;
+  --color-amber-400: #ffc21a;
+  --color-amber-500: #f2ab00;
+  --color-amber-600: #c98700;
+  --color-amber-700: #9a6600;
+  --color-amber-800: #7a5100;
+  --color-amber-900: #5e3f00;
+
+  /* Alerte : latérite */
+  --color-rose-50: #fdf0ec;
+  --color-rose-100: #fadcd3;
+  --color-rose-200: #f4b8a8;
+  --color-rose-300: #ec8e76;
+  --color-rose-400: #e06546;
+  --color-rose-500: #d2482a;
+  --color-rose-600: #b93a1f;
+  --color-rose-700: #962f1b;
+  --color-rose-800: #7a281a;
+  --color-rose-900: #5e2217;
+
+  /* Information : bleu lagune */
+  --color-blue-50: #edf4fa;
+  --color-blue-100: #d6e6f3;
+  --color-blue-200: #aecde6;
+  --color-blue-300: #7faed4;
+  --color-blue-400: #4f8dbf;
+  --color-blue-500: #2f72a6;
+  --color-blue-600: #245c88;
+  --color-blue-700: #1d486b;
+  --color-blue-800: #183b57;
+  --color-blue-900: #132e44;
+
+  /* Rayons resserrés : surfaces nettes plutôt que cartes bulle */
+  --radius-md: 0.25rem;
+  --radius-lg: 0.375rem;
+  --radius-xl: 0.5rem;
+  --radius-2xl: 0.625rem;
+  --radius-3xl: 0.75rem;
+
+  --shadow-xs: 0 1px 0 rgb(16 35 30 / 0.05);
+  --shadow-sm: 0 1px 2px rgb(16 35 30 / 0.08);
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background: var(--color-paper);
+    color: var(--color-ink);
+    -webkit-text-size-adjust: 100%;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    background: var(--color-paper);
+    font-feature-settings: "ss01", "cv11";
+  }
+
+  h1, h2, h3 {
+    font-family: var(--font-display);
+    letter-spacing: -0.02em;
+    text-wrap: balance;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-ink);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: var(--color-zem);
+    color: var(--color-ink);
+  }
+
+  /* Les champs numériques sans flèches : plus propre sur mobile */
+  input[type="number"] {
+    -moz-appearance: textfield;
+  }
+  input[type="number"]::-webkit-outer-spin-button,
+  input[type="number"]::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+}
+
+@layer utilities {
+  .font-display {
+    font-family: var(--font-display);
+  }
+  .scrollbar-none {
+    scrollbar-width: none;
+  }
+  .scrollbar-none::-webkit-scrollbar {
+    display: none;
+  }
+  /* Tracé pointillé qui rappelle l'itinéraire du logo */
+  .route-line {
+    background-image: radial-gradient(circle, var(--color-zem) 1.5px, transparent 2px);
+    background-size: 10px 4px;
+    background-repeat: repeat-x;
+    background-position: left center;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Le tracé du logo se dessine une fois à l'arrivée sur l'accueil */
+@keyframes route-draw {
+  from { stroke-dashoffset: var(--route-length, 1400); }
+  to { stroke-dashoffset: 0; }
+}
+.route-draw {
+  stroke-dasharray: var(--route-length, 1400);
+  animation: route-draw 1.8s cubic-bezier(0.65, 0, 0.35, 1) 0.2s both;
+}

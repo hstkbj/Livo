@@ -30,7 +30,7 @@ export const SellerProductsPage: React.FC = () => {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [price, setPrice] = useState('1500');
-  const [stock, setStock] = useState('10');
+  const [available, setAvailable] = useState(true);
   const [categoryId, setCategoryId] = useState('');
   const [imageUrl, setImageUrl] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -72,7 +72,7 @@ export const SellerProductsPage: React.FC = () => {
         name,
         description,
         price: parseFloat(price) || 0,
-        stock: parseInt(stock, 10) || 0,
+        in_stock: available,
         imageUrl: imageUrl.trim() || undefined,
       });
 
@@ -86,6 +86,11 @@ export const SellerProductsPage: React.FC = () => {
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  const toggleAvailability = async (p: Product) => {
+    await productService.updateProduct(p.id, { in_stock: !p.in_stock });
+    loadData();
   };
 
   const handleDelete = async (productId: string) => {
@@ -152,10 +157,16 @@ export const SellerProductsPage: React.FC = () => {
                   <p className="text-xs font-semibold text-emerald-700">
                     {formatCurrency(p.price, p.currency)}
                   </p>
-                  <p className="text-[11px] text-slate-400">Stock: {p.stock} unités</p>
+                  <p className="text-xs text-slate-500">{p.in_stock ? "En stock" : "Épuisé"}</p>
                 </div>
               </div>
 
+              <button
+                onClick={() => toggleAvailability(p)}
+                className="text-xs font-medium underline underline-offset-2 text-slate-600 hover:text-ink whitespace-nowrap"
+              >
+                {p.in_stock ? 'Marquer épuisé' : 'Remettre en vente'}
+              </button>
               <button
                 onClick={() => handleDelete(p.id)}
                 className="p-2 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50"
@@ -212,14 +223,10 @@ export const SellerProductsPage: React.FC = () => {
                   value={price}
                   onChange={(e) => setPrice(e.target.value)}
                 />
-                <Input
-                  label="Quantité en stock"
-                  required
-                  type="number"
-                  min="0"
-                  value={stock}
-                  onChange={(e) => setStock(e.target.value)}
-                />
+                <label className="flex items-end gap-2 pb-3 text-sm font-medium text-slate-700">
+                  <input type="checkbox" className="w-4 h-4 accent-ink" checked={available} onChange={(e) => setAvailable(e.target.checked)} />
+                  Disponible à la vente
+                </label>
               </div>
 
               <Input

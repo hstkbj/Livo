@@ -22,7 +22,7 @@ export const DriverEarningsPage: React.FC = () => {
     }
   }, [user?.id]);
 
-  const totalEarnings = deliveries.reduce((sum, d) => sum + Number(d.delivery_fee), 0);
+  const totalEarnings = deliveries.reduce((sum, d) => sum + Number(d.driver_earning), 0);
   const avgEarnings = deliveries.length > 0 ? Math.round(totalEarnings / deliveries.length) : 0;
 
   return (
@@ -36,7 +36,7 @@ export const DriverEarningsPage: React.FC = () => {
           Retour au Dashboard Livreur
         </Link>
         <h1 className="text-2xl font-bold text-slate-900">Mes Gains & Rémunérations</h1>
-        <p className="text-xs text-slate-500">Revenus calculés à partir de vos courses achevées.</p>
+        <p className="text-xs text-slate-500">Vos gains après commission Livo, sur les courses terminées.</p>
       </div>
 
       {/* Metrics Cards */}
@@ -92,7 +92,7 @@ export const DriverEarningsPage: React.FC = () => {
                 </div>
                 <div className="text-right">
                   <span className="text-sm font-bold text-emerald-700">
-                    +{formatCurrency(del.delivery_fee, del.currency)}
+                    +{formatCurrency(del.driver_earning, del.currency)}
                   </span>
                   <p className="text-[10px] text-slate-400">Payé</p>
                 </div>

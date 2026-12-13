@@ -20,6 +20,9 @@ export type DeliveryStatus =
   | 'cancelled'
   | 'failed';
 
+export type PaymentMethod = 'cash' | 'mobile_money';
+export type PaymentStatus = 'unpaid' | 'paid' | 'refunded';
+
 export type TransactionStatus = 'pending' | 'successful' | 'failed' | 'cancelled';
 
 export interface Profile {
@@ -114,11 +117,13 @@ export interface Order {
   shipping_latitude: number | null;
   shipping_longitude: number | null;
   notes: string | null;
+  payment_method: PaymentMethod;
+  payment_status: PaymentStatus;
   created_at: string;
   updated_at: string;
   order_items?: OrderItem[];
-  items?: OrderItem[];
   store?: Store;
+  delivery?: Delivery | null;
 }
 
 export interface Delivery {
@@ -146,9 +151,14 @@ export interface Delivery {
   currency: string;
   order_id: string | null;
   status: DeliveryStatus;
+  platform_fee: number;
+  driver_earning: number;
+  assigned_at: string | null;
+  delivered_at: string | null;
   created_at: string;
   updated_at: string;
-  driver?: Profile | null;
+  driver?: Pick<Profile, 'full_name' | 'phone' | 'vehicle_type'> & Partial<Profile> | null;
+  driver_location?: { latitude: number; longitude: number; heading: number; updated_at: string } | null;
 }
 
 export interface DriverLocation {
@@ -179,6 +189,8 @@ export interface DeliverySettings {
   price_per_km: number;
   min_fee: number;
   currency: string;
+  platform_fee_percent: number;
+  fallback_distance_km: number;
   updated_at: string;
 }
 
